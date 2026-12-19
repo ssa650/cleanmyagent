@@ -12,12 +12,33 @@ CleanMyAgent now uses each agent's **official listing and deletion interfaces**.
 - Running sessions, sessions whose activity cannot be safely determined, and versions without official deletion are **skipped and reported**.
 - After deletion, each affected adapter is **re-listed** and the result is reported as verified, skipped, or failed.
 
+## All tasks in one command
+
+```bash
+cma open            # or: cma tasks  (or run ./open-tasks from the repo)
+```
+
+`cma open` launches the interactive TUI showing **every discovered agent harness in one list**:
+
+- **Codex** — `~/.codex` plus all auto-discovered `~/.codex-*` profiles (for example `~/.codex-openrouter` with DeepSeek); explicit `--codex-home`/`CODEX_HOME` still selects a single profile.
+- **Claude Code** — the selected `CLAUDE_CONFIG_DIR` / `~/.claude` profile.
+- **OpenCode** — sessions **across all projects** via the documented `opencode api session.list` endpoint (paginated through cursors), with activity from `opencode api session.active`.
+
+Select any task and press `o`, run `/opencode`, or click **Open in OpenCode** to compact its context and open it in a new OpenCode terminal in that task's own project directory. `./open-tasks` is a convenience launcher that finds `dist/cma` (or the debug/release build) and runs `cma open`. The equivalent flag for other commands is `--opencode-all-projects` (or `CLEANMYAGENT_OPENCODE_ALL_PROJECTS=1`).
+
+To make the command available everywhere on your PATH:
+
+```bash
+./scripts/install-cli.sh          # installs cma and cma-open into ~/.local/bin
+cma open                          # or: cma-open
+```
+
 ## Interfaces used
 
 | Agent | Preview (`list`) | Activity check | Delete | Scope |
 |---|---|---|---|---|
 | **Codex** | `codex app-server --stdio`: JSON-RPC `initialize`, `thread/list` with `archived:false` and `archived:true`, `thread/loaded/list` | `thread.status` (`active` = running, `idle`/`notLoaded` = safe, `systemError`/missing = unknown); loaded-thread cross-check | `thread/delete` | Uses the selected `CODEX_HOME`, so profiles stay separate. Deletion also removes child sessions. |
-| **OpenCode** | `opencode session list --format json` (run in the selected project directory) | `opencode api session.active`; if that call fails, all OpenCode sessions become activity-unknown | `opencode session delete <session-id>` | Lists top-level sessions in the current/selected OpenCode project. Deletion also removes child sessions. |
+| **OpenCode** | `opencode session list --format json` (run in the selected project directory), or with `cma open` / `--opencode-all-projects`: paginated `opencode api session.list` across all projects | `opencode api session.active`; if that call fails, all OpenCode sessions become activity-unknown | `opencode session delete <session-id>` (run in the session's own project directory when known) | Default lists top-level sessions in the current/selected OpenCode project; `cma open` / `--opencode-all-projects` lists sessions across all projects. Deletion also removes child sessions. |
 | **Claude Code** | Anthropic Agent SDK `listSessions()` via the bundled helper | Conservative process probe: if any Claude Code process is running, per-session activity cannot be mapped safely, so all Claude sessions are activity-unknown and skipped; if none is running, sessions are idle | Anthropic Agent SDK `deleteSession(session_id, { dir: project_dir })` | **Local transcript deletion only on this computer — not cloud deletion.** `claude rm` is not used. |
 
 No code path in CleanMyAgent deletes or edits transcripts, `opencode.db`, Codex SQLite files, repositories, worktrees, settings, credentials, or memories. The Claude helper calls the official SDK's `deleteSession`, nothing else.
@@ -29,6 +50,7 @@ No code path in CleanMyAgent deletes or edits transcripts, `opencode.db`, Codex 
 | `CODEX_HOME` / `--codex-home` | Explicitly selects one Codex profile/store. When neither is set (and `CLEANMYAGENT_CODEX_HOME` is unset), CleanMyAgent lists `~/.codex` **and** auto-discovers sibling profile directories named `~/.codex-*` that look like Codex homes (`config.toml`, `sessions/`, `history.jsonl`, state/log databases, or session index), for example `~/.codex-openrouter` for a DeepSeek/OpenRouter setup. Each home stays a separate profile (`default`, `codex-openrouter`, …) passed as its own `CODEX_HOME` to `codex app-server`; sessions are labeled with their profile and deletion is routed back through the matching profile. An explicit `CODEX_HOME`/`--codex-home` disables auto-discovery and selects only that profile. |
 | `CLAUDE_CONFIG_DIR` / `--claude-home` | Passed to the Agent SDK helper as the Claude profile. |
 | Current directory / `--opencode-dir` | `opencode session list --format json` lists the current project; use `--opencode-dir <path>` to choose another OpenCode project directory. |
+| `cma open` / `cma tasks` / `--opencode-all-projects` | Lists OpenCode sessions across **all projects** through `opencode api session.list`, alongside all discovered Codex profiles and Claude Code. `cma open` also turns on all-project listing automatically. |
 
 Multiple Codex profiles:
 
@@ -60,6 +82,12 @@ This produces:
 - `target/release/cma` and `dist/cma` — the Rust CLI/TUI.
 - `dist/cma-claude-sessions` — a Bun-compiled helper around `@anthropic-ai/claude-agent-sdk` (`sidecar/claude_sessions.ts`). The Rust binary looks for it next to itself, in `dist/` for development, or at `CLEANMYAGENT_CLAUDE_HELPER`.
 
+Optional: install `cma` and `cma-open` into `~/.local/bin` (or pass another directory):
+
+```bash
+./scripts/install-cli.sh
+```
+
 For development:
 
 ```bash
@@ -72,6 +100,8 @@ cargo run -- --help
 
 ```text
 cma [GLOBAL OPTIONS]                    Launch the preview TUI (default)
+cma open [GLOBAL OPTIONS]               Launch the all-harness TUI (all Codex profiles, Claude Code,
+                                        and OpenCode sessions across all projects) — alias: cma tasks
 cma preview [--agent <agent>] [--json]  Read-only preview (default)
 cma cleanup [options]                   Preview by default; delete only with --apply --yes
 cma delete <agent:id> [--yes] [--json]  Preview one session, or delete it with --yes
@@ -90,7 +120,9 @@ cma transfer native-import <bundle-dir> --to opencode|codex [--dest DIR] [--yes]
                                         Preview/apply optional official native import
 ```
 
-Global options: `--codex-home <DIR>`, `--claude-home <DIR>`, `--opencode-dir <DIR>`, `--opencode-server <URL>`.
+Global options: `--codex-home <DIR>`, `--claude-home <DIR>`, `--opencode-dir <DIR>`, `--opencode-server <URL>`, `--opencode-all-projects`.
+
+Convenience launcher from a checkout: `./open-tasks` resolves `dist/cma` (falling back to `target/release/cma` or `target/debug/cma`) and runs `cma open`. It follows symlinks, so you can put it on your PATH, for example `ln -s "$PWD/open-tasks" /usr/local/bin/cma-open`; set `CLEANMYAGENT_BIN` to force a specific binary.
 
 Recall/MCP/transfer scope options (explicit boundary): `--root <DIR>` (repeatable; default current directory), `--profile <agent>:<id>=<path>` (repeatable; Codex/Claude path is the profile home, OpenCode path is the project directory), `--include-worktrees` (explicit Claude Code worktree scope; still bounded by `--root`), and `--source-profile <id>` (choose the source profile for `transfer create` when several profiles match the agent). Without `--profile`, the context profiles selected by the global options/environment are used.
 
@@ -361,6 +393,7 @@ CLEANMYAGENT_CODEX_BIN=codex              # Codex executable (mocked in tests)
 CLEANMYAGENT_OPENCODE_BIN=opencode        # OpenCode executable (mocked in tests)
 CLEANMYAGENT_OPENCODE_DIR=/path/project   # alternative to --opencode-dir
 CLEANMYAGENT_OPENCODE_SERVER=http://127.0.0.1:PORT  # selected existing OpenCode server (or --opencode-server)
+CLEANMYAGENT_OPENCODE_ALL_PROJECTS=1      # list OpenCode sessions across all projects (same as cma open / --opencode-all-projects)
 CLEANMYAGENT_OPEN_TERMINAL_BIN=...        # optional override for the new-terminal opener used by "Open in OpenCode"
 OPENCODE_PASSWORD=...                     # password for a password-protected selected OpenCode server (CLI convention)
 CLEANMYAGENT_CLAUDE_HELPER=/path/cma-claude-sessions
@@ -380,7 +413,7 @@ cargo test
 The Rust test suite uses only **mocked adapters / fake executables and disposable profiles**:
 
 - `tests/cleanup.rs` — service orchestration with mock adapters: preview is read-only; running, unknown-activity, deletion-unsupported, and missing sessions are skipped; only safe sessions reach the official delete call; delete calls are verified by re-listing; unsupported deletion never falls back; failed deletes, unverified successes, and failed re-lists are reported correctly.
-- `tests/adapters.rs` — fake `opencode` executable and fake Claude SDK helper scripts that record the exact CLI invocations and environment; tests for `session.active` failures, unsupported `session delete`, SDK helper `UNSUPPORTED` errors, project-directory forwarding, and disposable-profile tests against the real Anthropic Agent SDK helper and a fresh empty `CODEX_HOME` (skipped if tools/binaries are absent).
+- `tests/adapters.rs` — fake `opencode` executable and fake Claude SDK helper scripts that record the exact CLI invocations and environment; tests for `session.active` failures, unsupported `session delete`, OpenCode all-project `api session.list` cursor pagination and per-project delete cwd, SDK helper `UNSUPPORTED` errors, project-directory forwarding, and disposable-profile tests against the real Anthropic Agent SDK helper and a fresh empty `CODEX_HOME` (skipped if tools/binaries are absent).
 - Unit tests in `src/agents/codex.rs` — JSON-RPC client against an in-memory mock app-server covering `initialize`, `thread/list` (archived and active), `thread/loaded/list`, `thread/delete`, and method-not-found; thread/status mapping.
 - `tests/recall_mcp.rs` — synthetic Codex/Claude/OpenCode fixtures: full-items paging and chronological normalization, `itemsView:full` fallback to `thread/items/list`, legacy protocol without `itemsView`, repeated-cursor truncation, compaction markers, unsupported/missing methods, CODEX_HOME mismatch fail-closed, Claude pagination/compaction/tool/private-prompt exclusion/redaction/worktree scope, OpenCode V2 message API paging/compaction/redaction/symlink-escape filtering/V1 rejection, real Claude Agent SDK helper read on a synthetic disposable transcript, real MCP stdio protocol (`initialize` → `tools/list` → both `tools/call`s), scope/cursor/ref tamper and replay rejection, cross-profile shared-ID isolation, pagination, bounded excerpt windows, hostile transcript text marked untrusted, stale refs/cursors, and `recall setup` version detection/no-write verification.
 - `tests/transfer.rs` — all **six handoff directions** (`codex→claude`, `codex→opencode`, `claude→codex`, `claude→opencode`, `opencode→codex`, `opencode→claude`) with synthetic source fixtures: bounded redacted bundles, deterministic handoff fields, inspect/tamper/symlink/version/unredacted rejection, repo mismatch/worktree/dirty/uncommitted git warnings without branch or source changes, preview-never-launches and explicit `--yes` fresh-chat launch argument/prompt checks for all three target CLIs, OpenCode native import preview/apply with fresh-ID collision checks/remap/read-back/export verification, failed import, corrupted read-back, V1/missing-format-flag rejection, official Claude→Codex `/import` guidance, unsupported routes using portable handoff, and source/bundle immutability. Unit tests in `src/transfer.rs` cover ID-collision regeneration/remapping, all-colliding generator failure, and handoff truncation bounds.
@@ -389,13 +422,13 @@ The Rust test suite uses only **mocked adapters / fake executables and disposabl
 - `tests/transfer.rs` — additional Open in OpenCode coverage: compacts a Codex chat into the bounded handoff, imports a single verified OpenCode session in the source project directory, generates and executes the terminal launcher (`opencode --session <fresh-id>` with cwd = source project dir), leaves the source fixture/git state unchanged, and fails closed on V1.
 - `tests/multi_codex.rs` — synthetic `~/.codex` plus `~/.codex-openrouter` homes with a dispatcher mock: default preview lists sessions from both profiles labeled `default` and `codex-openrouter`, unrelated `~/.codex-*` directories are ignored, human/JSON preview and doctor include `codex_profiles`, default recall/MCP scope searches both profiles, and explicit `CODEX_HOME` / `--codex-home` selects only that profile. `tests/cleanup.rs` also covers multi-profile preview and per-profile delete routing plus refusal of ambiguous duplicate-id deletion.
 
-Total tests: 38 library unit tests + 2 main + 4 adapter + 6 cleanup + 7 recall/MCP + 5 transfer + 4 real-client + 1 multi-Codex = **67 tests**.
+Total tests: 38 library unit tests + 2 main + 5 adapter + 6 cleanup + 7 recall/MCP + 5 transfer + 4 real-client + 1 multi-Codex = **68 tests**.
 
 No real user chats, configs, or agent stores are listed, modified, or deleted by the test suite. All tests use mocked executables, synthetic fixtures, or brand-new disposable `HOME`/`CODEX_HOME`/`CLAUDE_CONFIG_DIR`/XDG directories. Real-client tests run against those disposable profiles only. Model-driven tool calls and the DeepSeek Codex model smoke test were **not** run because they spend tokens and require explicit approval; protocol-level tests and client registration/health checks do not call a model.
 
 ## Limits
 
-- OpenCode's official `session list` reports top-level sessions for one project directory; use `--opencode-dir` to target a specific project. OpenCode list JSON does not include session sizes.
+- OpenCode's `session list` reports top-level sessions for one project directory; use `--opencode-dir` to target a specific project, or `cma open` / `--opencode-all-projects` to list sessions across all projects through the documented `opencode api session.list` endpoint (bounded by a page cap with a warning if truncated). OpenCode list JSON does not include session sizes.
 - Codex `thread/list` is paginated through `nextCursor` for both archived and non-archived threads. Activity comes from app-server's reported status; `notLoaded` threads are considered idle only because they are not loaded by the app-server process.
 - Claude per-session liveness is not exposed by the Agent SDK listing. CleanMyAgent is deliberately conservative: if any Claude Code process is running, Claude sessions are skipped as activity-unknown.
 - Deleting through Codex or OpenCode also removes child sessions; Claude's SDK deletion removes the local transcript (and its subagent transcript directory) only.

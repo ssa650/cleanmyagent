@@ -19,6 +19,9 @@ const HELP: &str = "CleanMyAgent — preview, clean up, recall, and transfer loc
 
 USAGE
   cma [GLOBAL OPTIONS]                      Launch the interactive preview TUI (default)
+  cma open [GLOBAL OPTIONS]                 Launch the all-harness TUI: every discovered Codex profile,
+                                            Claude Code, and OpenCode sessions across all projects,
+                                            with Open in OpenCode ready (alias: cma tasks)
   cma preview [OPTIONS]                     Read-only preview from official interfaces (default)
   cma cleanup [OPTIONS]                     Preview by default; delete only with --apply --yes
   cma delete <agent:id> [--yes]             Preview one session, or delete it with explicit --yes
@@ -43,6 +46,7 @@ GLOBAL OPTIONS
                           when unset, sibling ~/.codex-* profiles are discovered and listed separately)
   --opencode-dir <DIR>    Project directory for `opencode session list` (default: current directory)
   --opencode-server <URL> Use a selected existing OpenCode server instead of the default server
+  --opencode-all-projects List OpenCode sessions across all projects via the official session.list endpoint
   --claude-home <DIR>     Claude config directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
 
 RECALL / MCP / TRANSFER SCOPE OPTIONS (explicit boundary; default: current repo + context profiles)
@@ -149,6 +153,7 @@ struct ParsedArgs {
     codex_home: Option<PathBuf>,
     opencode_dir: Option<PathBuf>,
     opencode_server: Option<String>,
+    opencode_all_projects: bool,
     claude_home: Option<PathBuf>,
     roots: Vec<PathBuf>,
     profiles: Vec<ProfileSelector>,
@@ -192,6 +197,7 @@ fn parse_args(argv: &[String]) -> Result<ParsedArgs, String> {
                 parsed.opencode_dir = Some(expand_tilde(&take_value("--opencode-dir")?))
             }
             "--opencode-server" => parsed.opencode_server = Some(take_value("--opencode-server")?),
+            "--opencode-all-projects" => parsed.opencode_all_projects = true,
             "--claude-home" => {
                 parsed.claude_home = Some(expand_tilde(&take_value("--claude-home")?))
             }
@@ -320,10 +326,16 @@ async fn print_preview(
         "Codex profiles: {} · interface: codex app-server thread/list (archived included)",
         codex_profiles_text(ctx)
     );
-    println!(
-        "OpenCode project: {} · interface: opencode session list --format json",
-        ctx.opencode_dir.display()
-    );
+    if ctx.opencode_all_projects {
+        println!(
+            "OpenCode projects: all projects via opencode api session.list · activity: opencode api session.active"
+        );
+    } else {
+        println!(
+            "OpenCode project: {} · interface: opencode session list --format json",
+            ctx.opencode_dir.display()
+        );
+    }
     println!("Claude Code profile: {} · CLAUDE_CONFIG_DIR={} · local transcript deletion only, NOT cloud deletion", ctx.claude_profile, ctx.claude_config_dir.display());
     println!();
     println!("Adapter status:");
@@ -461,6 +473,7 @@ fn print_cleanup_report(
         value["claude_profile"] = serde_json::Value::String(ctx.claude_profile.clone());
         value["opencode_project"] =
             serde_json::Value::String(ctx.opencode_dir.display().to_string());
+        value["opencode_all_projects"] = serde_json::Value::Bool(ctx.opencode_all_projects);
         println!(
             "{}",
             serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?
@@ -468,11 +481,18 @@ fn print_cleanup_report(
         return Ok(exit_code);
     }
     println!("CleanMyAgent cleanup report");
-    println!(
-        "Codex profiles: {} · OpenCode project: {}",
-        codex_profiles_text(ctx),
-        ctx.opencode_dir.display()
-    );
+    if ctx.opencode_all_projects {
+        println!(
+            "Codex profiles: {} · OpenCode projects: all projects",
+            codex_profiles_text(ctx)
+        );
+    } else {
+        println!(
+            "Codex profiles: {} · OpenCode project: {}",
+            codex_profiles_text(ctx),
+            ctx.opencode_dir.display()
+        );
+    }
     println!(
         "Every successful delete call was followed by an official re-list to verify the result."
     );
@@ -560,6 +580,7 @@ async fn run_doctor(ctx: &AppContext, json: bool) -> Result<i32, String> {
             "paths": {
                 "codex_home": ctx.codex_home,
                 "opencode_dir": ctx.opencode_dir,
+                "opencode_all_projects": ctx.opencode_all_projects,
                 "claude_config_dir": ctx.claude_config_dir,
                 "claude_helper": ctx.claude_helper,
                 "ai_config": cleanmyagent::context::ai_config_path(),
@@ -605,11 +626,18 @@ async fn run_doctor(ctx: &AppContext, json: bool) -> Result<i32, String> {
         );
     }
     println!("              {}", ctx.codex_source());
-    println!(
-        "  OpenCode    profile {} · project {}",
-        ctx.opencode_profile,
-        ctx.opencode_dir.display()
-    );
+    if ctx.opencode_all_projects {
+        println!(
+            "  OpenCode    profile {} · all projects via session.list",
+            ctx.opencode_profile
+        );
+    } else {
+        println!(
+            "  OpenCode    profile {} · project {}",
+            ctx.opencode_profile,
+            ctx.opencode_dir.display()
+        );
+    }
     println!("              {}", ctx.opencode_source());
     println!(
         "  Claude Code profile {} · CLAUDE_CONFIG_DIR={}",
@@ -701,13 +729,41 @@ async fn async_main() -> i32 {
         println!("CleanMyAgent {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
-    let ctx = AppContext::detect(&AppOverrides {
+    let mut ctx = AppContext::detect(&AppOverrides {
         codex_home: parsed.codex_home.clone(),
         opencode_dir: parsed.opencode_dir.clone(),
         opencode_server: parsed.opencode_server.clone(),
+        opencode_all_projects: parsed.opencode_all_projects,
         claude_home: parsed.claude_home.clone(),
     });
     let command = parsed.command.clone();
+
+    // Easy all-harness launcher: every discovered Codex profile (including DeepSeek/OpenRouter
+    // homes), Claude Code, and OpenCode sessions across all projects, with Open in OpenCode.
+    if command.as_deref() == Some("open") || command.as_deref() == Some("tasks") {
+        if !parsed.positionals.is_empty() || parsed.agent.is_some() || parsed.json {
+            eprintln!(
+                "Error: `cma open` takes only global options and launches the interactive TUI."
+            );
+            return 2;
+        }
+        // `AppContext::detect` already auto-discovers every Codex profile when no explicit
+        // --codex-home/CODEX_HOME/CLEANMYAGENT_CODEX_HOME selection is present.
+        ctx.opencode_all_projects = true;
+        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            eprintln!(
+                "Error: `cma open` requires an interactive terminal (use `cma preview` for non-interactive output)."
+            );
+            return 2;
+        }
+        return match tui::run_tui(ctx).await {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("Error: could not run the all-harness TUI: {error}");
+                1
+            }
+        };
+    }
 
     // A bare invocation with cleanup flags behaves like `cleanup`; a bare invocation on a
     // terminal launches the preview TUI. Non-interactive bare invocations print a preview.
@@ -1357,6 +1413,13 @@ mod tests {
         assert_eq!(default.command.as_deref(), Some("cleanup"));
         assert!(!default.apply);
         assert!(!default.yes);
+
+        let open = parse_args(&args(&["open", "--opencode-all-projects"])).unwrap();
+        assert_eq!(open.command.as_deref(), Some("open"));
+        assert!(open.opencode_all_projects);
+        let tasks = parse_args(&args(&["tasks"])).unwrap();
+        assert_eq!(tasks.command.as_deref(), Some("tasks"));
+        assert!(!tasks.opencode_all_projects);
 
         assert!(parse_args(&args(&["--agent", "bogus"])).is_err());
         assert!(parse_args(&args(&["--unknown"])).is_err());

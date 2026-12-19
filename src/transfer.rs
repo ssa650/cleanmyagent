@@ -2216,8 +2216,19 @@ pub async fn open_compacted_in_opencode_with_opener(
     let project = canonical_dir(source_project_hint).map_err(|error| {
         TransferError::InvalidInput(format!("source project directory: {error}"))
     })?;
-    let scope = RecallScope::build(ctx, &[project.clone()], &[], false)
+    let mut scope = RecallScope::build(ctx, &[project.clone()], &[], false)
         .map_err(TransferError::InvalidInput)?;
+    if source_agent == AgentKind::OpenCode {
+        // An OpenCode task may come from a different project than the process's current
+        // `--opencode-dir`; scope its reader to the selected task's own project directory.
+        if let Some(profile) = scope
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.agent == AgentKind::OpenCode)
+        {
+            profile.location = project.clone();
+        }
+    }
     let candidates: Vec<&ReaderProfile> = scope
         .profiles
         .iter()

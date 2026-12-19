@@ -360,3 +360,83 @@ async fn codex_real_app_server_with_disposable_empty_profile_lists_cleanly() {
         Err(error) => panic!("disposable Codex app-server listing failed: {error}"),
     }
 }
+
+#[tokio::test]
+async fn opencode_all_projects_lists_via_session_list_api_and_deletes_in_project_cwd() {
+    let temp = tempfile::tempdir().unwrap();
+    let log = temp.path().join("opencode-all.log");
+    let project_a = temp.path().join("project-a");
+    let project_b = temp.path().join("project-b");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    let project_a = std::fs::canonicalize(&project_a).unwrap();
+    let project_b = std::fs::canonicalize(&project_b).unwrap();
+    let script = write_script(
+        &temp.path().join("opencode-all"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s|%s\n' "$PWD" "$*" >> '{log}'
+case "$*" in
+  "api session.list --param limit=100 --param order=desc")
+    printf '%s\n' '{{"data":[{{"id":"ses_a","projectID":"pA","title":"Project A task","time":{{"created":1797000000000,"updated":1797400000000}},"location":{{"directory":"{a}"}}}}],"cursor":{{"previous":null,"next":"cur1"}}}}'
+    ;;
+  "api session.list --param limit=100 --param cursor=cur1")
+    printf '%s\n' '{{"data":[{{"id":"ses_b","projectID":"pB","title":"Project B task","time":{{"created":1797000000000,"updated":1797410000000}},"location":{{"directory":"{b}"}}}}],"cursor":{{"previous":null,"next":"cur2"}}}}'
+    ;;
+  "api session.list --param limit=100 --param cursor=cur2")
+    printf '%s\n' '{{"data":[],"cursor":{{"previous":null,"next":null}}}}'
+    ;;
+  "api session.active")
+    printf '%s\n' '{{"data":{{}}}}'
+    ;;
+  "session delete ses_b")
+    printf '%s\n' '{{"ok":true}}'
+    ;;
+  *)
+    echo "unexpected args: $*" >&2
+    exit 2
+    ;;
+esac
+"#,
+            log = shell_quote(&log),
+            a = project_a.display(),
+            b = project_b.display(),
+        ),
+    );
+    let mut ctx = base_ctx(temp.path());
+    ctx.opencode_bin = script.to_string_lossy().to_string();
+    ctx.opencode_dir = project_a.clone();
+    ctx.opencode_all_projects = true;
+    let adapter = OpenCodeAdapter::new(ctx);
+    let listed = adapter.list().await.unwrap();
+    assert_eq!(listed.sessions.len(), 2);
+    let session_a = listed.sessions.iter().find(|s| s.id == "ses_a").unwrap();
+    let session_b = listed.sessions.iter().find(|s| s.id == "ses_b").unwrap();
+    assert_eq!(
+        session_a.project.as_deref(),
+        Some(project_a.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        session_b.project.as_deref(),
+        Some(project_b.to_string_lossy().as_ref())
+    );
+    assert!(listed
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("all OpenCode projects"));
+    assert!(listed.issues.is_empty(), "issues: {:?}", listed.issues);
+
+    adapter.delete(session_b).await.unwrap();
+    let log_text = std::fs::read_to_string(&log).unwrap();
+    let project_b_line = format!("{}|session delete ses_b", project_b.to_string_lossy());
+    assert!(
+        log_text.lines().any(|line| line == project_b_line),
+        "delete should run in the session's project directory:\n{log_text}"
+    );
+    let project_a_line = format!(
+        "{}|api session.list --param limit=100 --param order=desc",
+        project_a.to_string_lossy()
+    );
+    assert!(log_text.lines().any(|line| line == project_a_line));
+}

@@ -6,6 +6,7 @@ pub struct AppOverrides {
     pub codex_home: Option<PathBuf>,
     pub opencode_dir: Option<PathBuf>,
     pub opencode_server: Option<String>,
+    pub opencode_all_projects: bool,
     pub claude_home: Option<PathBuf>,
 }
 
@@ -25,6 +26,8 @@ pub struct AppContext {
     pub opencode_dir: PathBuf,
     /// Selected existing OpenCode server URL (otherwise the CLI's default server is used).
     pub opencode_server: Option<String>,
+    /// List OpenCode sessions across all projects via the official session.list endpoint.
+    pub opencode_all_projects: bool,
     pub claude_config_dir: PathBuf,
     pub claude_helper: Option<PathBuf>,
     pub claude_bin: String,
@@ -285,6 +288,15 @@ impl AppContext {
                 .opencode_server
                 .clone()
                 .or_else(|| env_nonempty("CLEANMYAGENT_OPENCODE_SERVER")),
+            opencode_all_projects: overrides.opencode_all_projects
+                || env_nonempty("CLEANMYAGENT_OPENCODE_ALL_PROJECTS")
+                    .map(|value| {
+                        matches!(
+                            value.to_ascii_lowercase().as_str(),
+                            "1" | "true" | "yes" | "on"
+                        )
+                    })
+                    .unwrap_or(false),
             claude_config_dir: normalize_path(&claude_config_dir),
             claude_helper: resolve_claude_helper(),
             claude_bin: env_nonempty("CLEANMYAGENT_CLAUDE_BIN")
@@ -315,11 +327,22 @@ impl AppContext {
     }
 
     pub fn opencode_source(&self) -> String {
-        format!(
-            "{} session list --format json (project={})",
-            self.opencode_bin,
-            self.opencode_dir.display()
-        )
+        if self.opencode_all_projects {
+            format!(
+                "{} api session.list (all projects) + session.active{}",
+                self.opencode_bin,
+                self.opencode_server
+                    .as_deref()
+                    .map(|server| format!(" (server={server})"))
+                    .unwrap_or_default()
+            )
+        } else {
+            format!(
+                "{} session list --format json (project={})",
+                self.opencode_bin,
+                self.opencode_dir.display()
+            )
+        }
     }
 
     pub fn claude_source(&self) -> String {

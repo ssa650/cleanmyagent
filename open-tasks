@@ -1,0 +1,33 @@
+#!/bin/sh
+# Easy all-harness launcher for CleanMyAgent.
+# Shows every Codex profile (including DeepSeek/OpenRouter ~/.codex-* homes), Claude Code,
+# and all OpenCode sessions across projects. Select any task and press `o` / /opencode /
+# the "Open in OpenCode" button to compact its context and open it in a new OpenCode terminal.
+set -eu
+
+# Resolve symlinks so this script can be linked into PATH (e.g. /usr/local/bin/cma-open).
+SELF=$0
+while [ -L "$SELF" ]; do
+  DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+  SELF=$(readlink "$SELF")
+  case $SELF in
+    /*) ;;
+    *) SELF="$DIR/$SELF" ;;
+  esac
+done
+ROOT=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+
+if [ -n "${CLEANMYAGENT_BIN:-}" ] && [ -x "$CLEANMYAGENT_BIN" ]; then
+  BIN="$CLEANMYAGENT_BIN"
+elif [ -x "$ROOT/dist/cma" ]; then
+  BIN="$ROOT/dist/cma"
+elif [ -x "$ROOT/target/release/cma" ]; then
+  BIN="$ROOT/target/release/cma"
+elif [ -x "$ROOT/target/debug/cma" ]; then
+  BIN="$ROOT/target/debug/cma"
+else
+  echo "CleanMyAgent is not built yet. Run $ROOT/scripts/build.sh first." >&2
+  exit 1
+fi
+
+exec "$BIN" open "$@"

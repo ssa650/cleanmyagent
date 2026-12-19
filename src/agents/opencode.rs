@@ -5,7 +5,7 @@ use crate::model::{
 };
 use crate::process::{run_command, CommandOptions, ProcError};
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -22,6 +22,116 @@ impl OpenCodeAdapter {
         CommandOptions::default()
             .with_cwd(self.ctx.opencode_dir.clone())
             .with_timeout(Duration::from_secs(timeout_secs))
+    }
+
+    fn command_args(&self, mut args: Vec<String>) -> Vec<String> {
+        if let Some(server) = &self.ctx.opencode_server {
+            args.push("--server".to_string());
+            args.push(server.clone());
+        }
+        args
+    }
+
+    async fn cli_session_list_payload(&self) -> Result<Value, AdapterError> {
+        let args = self.command_args(vec![
+            "session".to_string(),
+            "list".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+        ]);
+        let output = run_command(&self.ctx.opencode_bin, &args, &self.options(25))
+            .await
+            .map_err(|error| match error {
+                ProcError::NotFound(_) => AdapterError::Unavailable(format!(
+                    "OpenCode CLI `{}` was not found. Install OpenCode or set CLEANMYAGENT_OPENCODE_BIN.",
+                    self.ctx.opencode_bin
+                )),
+                other => AdapterError::Unavailable(format!("could not run opencode: {other}")),
+            })?;
+        if !output.success {
+            return Err(AdapterError::Failed(format!(
+                "`{} session list --format json` failed in {}: {}",
+                self.ctx.opencode_bin,
+                self.ctx.opencode_dir.display(),
+                output.one_line_error()
+            )));
+        }
+        parse_json_payload(&output.stdout)
+            .map_err(|error| AdapterError::Failed(format!("opencode session list: {error}")))
+    }
+
+    /// Lists sessions across all projects using the documented `session.list` endpoint on the
+    /// selected OpenCode server, paginating through cursors and normalizing API Session.Info
+    /// entries into the same shape as `session list --format json`.
+    async fn all_projects_session_list_payload(&self) -> Result<(Value, bool), String> {
+        const PAGE_LIMIT: usize = 100;
+        const MAX_PAGES: usize = 200;
+        let mut entries: Vec<Value> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        for page in 0..MAX_PAGES {
+            let mut args = vec![
+                "api".to_string(),
+                "session.list".to_string(),
+                "--param".to_string(),
+                format!("limit={PAGE_LIMIT}"),
+            ];
+            if let Some(cursor_value) = &cursor {
+                // OpenCode rejects combining `order` with a continuation cursor.
+                args.push("--param".to_string());
+                args.push(format!("cursor={cursor_value}"));
+            } else {
+                args.push("--param".to_string());
+                args.push("order=desc".to_string());
+            }
+            let args = self.command_args(args);
+            let output = run_command(&self.ctx.opencode_bin, &args, &self.options(25))
+                .await
+                .map_err(|error| error.to_string())?;
+            if !output.success {
+                return Err(output.one_line_error());
+            }
+            let payload = parse_json_payload(&output.stdout)?;
+            let data = payload
+                .get("data")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| {
+                    "opencode api session.list response has no data array".to_string()
+                })?;
+            if data.is_empty() {
+                return Ok((Value::Array(entries), true));
+            }
+            for entry in data {
+                let time = entry.get("time");
+                entries.push(json!({
+                    "id": entry.get("id").cloned().unwrap_or(Value::Null),
+                    "title": entry.get("title").cloned().unwrap_or(Value::Null),
+                    "created": time.and_then(|value| value.get("created")).cloned().unwrap_or(Value::Null),
+                    "updated": time.and_then(|value| value.get("updated")).cloned().unwrap_or(Value::Null),
+                    "projectId": entry.get("projectID").cloned().unwrap_or(Value::Null),
+                    "directory": entry
+                        .get("location")
+                        .and_then(|location| location.get("directory"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                }));
+            }
+            let next = payload
+                .get("cursor")
+                .and_then(|cursor| cursor.get("next"))
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let Some(next_cursor) = next else {
+                return Ok((Value::Array(entries), true));
+            };
+            if page + 1 >= MAX_PAGES || !seen_cursors.insert(next_cursor.clone()) {
+                return Ok((Value::Array(entries), false));
+            }
+            cursor = Some(next_cursor);
+        }
+        Ok((Value::Array(entries), false))
     }
 }
 
@@ -200,32 +310,31 @@ impl AgentAdapter for OpenCodeAdapter {
     }
 
     async fn list(&self) -> Result<AdapterListResult, AdapterError> {
-        let args = vec![
-            "session".to_string(),
-            "list".to_string(),
-            "--format".to_string(),
-            "json".to_string(),
-        ];
-        let output = run_command(&self.ctx.opencode_bin, &args, &self.options(25)).await.map_err(|error| match error {
-            ProcError::NotFound(_) => AdapterError::Unavailable(format!(
-                "OpenCode CLI `{}` was not found. Install OpenCode or set CLEANMYAGENT_OPENCODE_BIN.",
-                self.ctx.opencode_bin
-            )),
-            other => AdapterError::Unavailable(format!("could not run opencode: {other}")),
-        })?;
-        if !output.success {
-            return Err(AdapterError::Failed(format!(
-                "`{} session list --format json` failed in {}: {}",
-                self.ctx.opencode_bin,
-                self.ctx.opencode_dir.display(),
-                output.one_line_error()
-            )));
-        }
-        let payload = parse_json_payload(&output.stdout)
-            .map_err(|error| AdapterError::Failed(format!("opencode session list: {error}")))?;
+        let mut issues: Vec<String> = Vec::new();
+        let payload = if self.ctx.opencode_all_projects {
+            match self.all_projects_session_list_payload().await {
+                Ok((payload, complete)) => {
+                    if !complete {
+                        issues.push(
+                            "OpenCode all-project session listing hit the page cap or repeated a cursor; results may be truncated"
+                                .to_string(),
+                        );
+                    }
+                    payload
+                }
+                Err(error) => {
+                    issues.push(format!(
+                        "OpenCode all-project session listing via `opencode api session.list` failed; showing the selected project only: {error}"
+                    ));
+                    self.cli_session_list_payload().await?
+                }
+            }
+        } else {
+            self.cli_session_list_payload().await?
+        };
 
         // Official activity endpoint: `opencode api session.active` talks to the same server.
-        let active_args = vec!["api".to_string(), "session.active".to_string()];
+        let active_args = self.command_args(vec!["api".to_string(), "session.active".to_string()]);
         let active_result =
             run_command(&self.ctx.opencode_bin, &active_args, &self.options(15)).await;
         let (active_ids, active_error): (Option<HashSet<String>>, Option<String>) =
@@ -251,15 +360,27 @@ impl AgentAdapter for OpenCodeAdapter {
         .map_err(AdapterError::Failed)?;
         let mut result = AdapterListResult::empty(Some(self.ctx.opencode_source()), None);
         result.sessions = sessions;
-        result.message = Some(format!(
-            "project {} · activity via opencode api session.active{}",
-            self.ctx.opencode_dir.display(),
-            if active_ids.is_some() {
-                ""
-            } else {
-                " (unavailable: sessions will be skipped)"
-            }
-        ));
+        result.message = Some(if self.ctx.opencode_all_projects {
+            format!(
+                "all OpenCode projects via opencode api session.list · activity via opencode api session.active{}",
+                if active_ids.is_some() {
+                    ""
+                } else {
+                    " (unavailable: sessions will be skipped)"
+                }
+            )
+        } else {
+            format!(
+                "project {} · activity via opencode api session.active{}",
+                self.ctx.opencode_dir.display(),
+                if active_ids.is_some() {
+                    ""
+                } else {
+                    " (unavailable: sessions will be skipped)"
+                }
+            )
+        });
+        result.issues.extend(issues);
         if let Some(error) = active_error {
             result.issues.push(format!(
                 "OpenCode activity status unavailable, all OpenCode sessions will be skipped: {error}"
@@ -269,12 +390,20 @@ impl AgentAdapter for OpenCodeAdapter {
     }
 
     async fn delete(&self, session: &SessionRecord) -> Result<(), DeleteError> {
-        let args = vec![
+        let args = self.command_args(vec![
             "session".to_string(),
             "delete".to_string(),
             session.id.clone(),
-        ];
-        let output = run_command(&self.ctx.opencode_bin, &args, &self.options(25))
+        ]);
+        let mut options = self.options(25);
+        if let Some(project) = session
+            .project
+            .as_deref()
+            .filter(|project| std::path::Path::new(project).is_dir())
+        {
+            options.cwd = Some(std::path::PathBuf::from(project));
+        }
+        let output = run_command(&self.ctx.opencode_bin, &args, &options)
             .await
             .map_err(|error| match error {
                 ProcError::NotFound(_) => DeleteError::Failed(format!(
