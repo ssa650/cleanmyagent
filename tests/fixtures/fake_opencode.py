@@ -98,6 +98,10 @@ def main():
         sys.stdout.write(cfg.get("version", "opencode v2.6.4") + "\n")
         return
 
+    # Terminal launcher invocation: `opencode --session <fresh-id> [--server URL]` (interactive TUI).
+    if "--session" in args or "-s" in args:
+        return
+
     if args and args[0] == "session" and len(args) >= 2 and "--help" in args:
         sub = args[1]
         if sub == "list":

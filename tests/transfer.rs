@@ -1154,6 +1154,204 @@ fn opencode_native_import_validates_verifies_collisions_and_failures_keep_source
     ));
 }
 
+#[tokio::test]
+async fn open_in_opencode_compacts_context_imports_verified_session_and_opens_terminal() {
+    let fixture = SourceFixture::new();
+    let codex_repo = fixture.codex_repo.clone();
+    let ctx = cleanmyagent::context::AppContext {
+        codex_home: fixture.codex_home.clone(),
+        codex_bin: fixture.codex_wrapper.to_string_lossy().to_string(),
+        opencode_bin: fixture.opencode_wrapper.to_string_lossy().to_string(),
+        opencode_dir: fixture.opencode_repo.clone(),
+        opencode_server: None,
+        claude_config_dir: fixture.claude_home.clone(),
+        claude_helper: Some(fixture.claude_wrapper.clone()),
+        claude_bin: "claude".to_string(),
+        codex_profile: "default".to_string(),
+        claude_profile: "default".to_string(),
+        opencode_profile: "opencode".to_string(),
+    };
+    let opener_log = fixture.env.path("terminal-opener.log");
+    let opener = fixture.env.path("bin/fake-terminal-opener");
+    common::write_script(
+        &opener,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\nexec \"$1\"\n",
+            common::shell_quote(&opener_log.to_string_lossy())
+        ),
+    );
+    let source_hashes = fixture.source_fixture_hashes("codex");
+    let source_head = if fixture.git_available {
+        fixture.env.git_head(&codex_repo)
+    } else {
+        String::new()
+    };
+    let source_branch = if fixture.git_available {
+        fixture.env.git_branch(&codex_repo)
+    } else {
+        String::new()
+    };
+
+    let outcome = cleanmyagent::transfer::open_compacted_in_opencode_with_opener(
+        &ctx,
+        cleanmyagent::model::AgentKind::Codex,
+        "chat-codex-1",
+        Some("default"),
+        &codex_repo,
+        Some(&opener),
+    )
+    .await
+    .expect("compacted open in OpenCode");
+    assert_eq!(outcome.source_agent, cleanmyagent::model::AgentKind::Codex);
+    assert_eq!(outcome.source_session_id, "chat-codex-1");
+    assert_eq!(
+        std::fs::canonicalize(&outcome.source_project).unwrap(),
+        codex_repo
+    );
+    assert!(outcome.fresh_opencode_session_id.starts_with("ses_"));
+    assert!(outcome.opencode_title.contains("Compacted handoff"));
+    assert!(outcome.opencode_title.contains("Codex"));
+    assert_eq!(outcome.imported_message_count, 1);
+    assert!(outcome.context_compacted);
+    assert!(!outcome.full_transcript_imported);
+    assert!(outcome.handoff_chars > 0 && outcome.handoff_chars <= 6000);
+    assert!(outcome.terminal_opened);
+
+    // The imported OpenCode session contains one compacted handoff message, not the full transcript.
+    let state = read_json(&fixture.opencode_state);
+    let imported = state["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["info"]["id"] == outcome.fresh_opencode_session_id)
+        .expect("compacted OpenCode session stored");
+    assert_eq!(
+        std::fs::canonicalize(imported["info"]["location"]["directory"].as_str().unwrap()).unwrap(),
+        codex_repo
+    );
+    assert!(imported["info"]["title"]
+        .as_str()
+        .unwrap()
+        .contains("Compacted handoff"));
+    let imported_messages = imported["messages"].as_array().unwrap();
+    assert_eq!(imported_messages.len(), 1);
+    assert_eq!(imported_messages[0]["type"], "user");
+    let imported_text = imported_messages[0]["text"].as_str().unwrap();
+    assert!(imported_text.contains("# Portable chat handoff"));
+    assert!(imported_text.contains("NOT native chat history"));
+    assert!(imported_text.contains("Decision: keep no durable index."));
+    assert!(imported_text.contains("## Next step"));
+    assert!(imported_text.contains("verify all six handoff directions."));
+    assert!(imported_text.contains("[REDACTED:api_key]"));
+    assert!(!imported_text.contains("sk-or-test"));
+    assert!(imported_text.chars().count() <= 6000);
+    assert!(!imported_messages
+        .iter()
+        .any(|message| message["type"] == "assistant"));
+
+    // Terminal launcher exists, is executable, cd's to the source project dir, and starts
+    // OpenCode on the fresh session in a new terminal via the opener.
+    let script_path = PathBuf::from(&outcome.terminal_script);
+    assert!(script_path.is_file(), "terminal launcher script exists");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&script_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    let script_text = std::fs::read_to_string(&script_path).unwrap();
+    assert!(script_text.contains(&format!("cd {}", codex_repo.display())));
+    assert!(script_text.contains("--session"));
+    assert!(script_text.contains(&outcome.fresh_opencode_session_id));
+    let opener_entries = std::fs::read_to_string(&opener_log).unwrap();
+    assert!(opener_entries.contains(&script_path.to_string_lossy().to_string()));
+
+    // Fake opencode recorded the interactive `--session` launch with cwd = source project dir.
+    let opencode_log = std::fs::read_to_string(&fixture.opencode_log).unwrap();
+    let log_entries: Vec<Value> = opencode_log
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(log_entries.iter().any(|entry| entry["args_joined"]
+        .as_str()
+        .unwrap()
+        .starts_with("session import")));
+    let terminal_entry = log_entries
+        .iter()
+        .find(|entry| {
+            entry["args"]
+                .as_array()
+                .map(|args| args.first().and_then(Value::as_str) == Some("--session"))
+                .unwrap_or(false)
+        })
+        .expect("terminal script invoked opencode --session");
+    assert_eq!(
+        std::fs::canonicalize(terminal_entry["cwd"].as_str().unwrap()).unwrap(),
+        codex_repo
+    );
+    assert_eq!(
+        terminal_entry["args"][1].as_str().unwrap(),
+        outcome.fresh_opencode_session_id
+    );
+
+    // Source chat/fixture and git state remain unchanged.
+    assert_eq!(fixture.source_fixture_hashes("codex"), source_hashes);
+    if fixture.git_available {
+        assert_eq!(fixture.env.git_head(&codex_repo), source_head);
+        assert_eq!(fixture.env.git_branch(&codex_repo), source_branch);
+    }
+
+    // Unsupported V1 fails closed before importing or opening a terminal.
+    let v1_fixture = SourceFixture::new();
+    write_json(
+        &v1_fixture.opencode_config,
+        &json!({"version": "opencode v1.9.0"}),
+    );
+    let v1_opener_log = v1_fixture.env.path("terminal-opener-v1.log");
+    let v1_opener = v1_fixture.env.path("bin/fake-terminal-opener-v1");
+    common::write_script(
+        &v1_opener,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\n",
+            common::shell_quote(&v1_opener_log.to_string_lossy())
+        ),
+    );
+    let v1_ctx = cleanmyagent::context::AppContext {
+        codex_home: v1_fixture.codex_home.clone(),
+        codex_bin: v1_fixture.codex_wrapper.to_string_lossy().to_string(),
+        opencode_bin: v1_fixture.opencode_wrapper.to_string_lossy().to_string(),
+        opencode_dir: v1_fixture.opencode_repo.clone(),
+        opencode_server: None,
+        claude_config_dir: v1_fixture.claude_home.clone(),
+        claude_helper: Some(v1_fixture.claude_wrapper.clone()),
+        claude_bin: "claude".to_string(),
+        codex_profile: "default".to_string(),
+        claude_profile: "default".to_string(),
+        opencode_profile: "opencode".to_string(),
+    };
+    let state_before = sha256_file(&v1_fixture.opencode_state);
+    let error = cleanmyagent::transfer::open_compacted_in_opencode_with_opener(
+        &v1_ctx,
+        cleanmyagent::model::AgentKind::Codex,
+        "chat-codex-1",
+        Some("default"),
+        &v1_fixture.codex_repo,
+        Some(&v1_opener),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("not V2"), "{error}");
+    assert_eq!(sha256_file(&v1_fixture.opencode_state), state_before);
+    assert!(!v1_opener_log.exists());
+}
+
 #[test]
 fn claude_to_codex_points_to_official_import_and_unsupported_routes_use_portable_handoff() {
     let fixture = SourceFixture::new();

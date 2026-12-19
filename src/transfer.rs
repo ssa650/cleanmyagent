@@ -1,8 +1,8 @@
-use crate::context::AppContext;
+use crate::context::{app_state_dir, AppContext};
 use crate::model::{now_ms, AgentKind};
 use crate::readers::opencode::{detect_version, help_supports, normalize_raw_messages, run_cli};
 use crate::readers::{canonical_dir, read_session, ReaderProfile};
-use crate::recall::{format_timestamp_utc, sha256_hex, RecallScope};
+use crate::recall::{format_timestamp_utc, sha256_hex, shell_quote, RecallScope};
 use crate::redact::{redact_text, truncate_chars};
 use crate::transcript::{MessageRole, ReadCompleteness, TranscriptMessage, TranscriptRead};
 use regex::Regex;
@@ -1082,6 +1082,33 @@ pub(crate) fn build_opencode_import_payload(
     used_message_ids: &HashSet<String>,
     id_factory: &mut dyn FnMut(&str) -> String,
 ) -> Result<(serde_json::Value, String, Vec<IdRemap>), TransferError> {
+    let title = format!(
+        "Imported portable handoff: {}",
+        truncate_chars(&manifest.source.session_title, 80)
+    );
+    build_opencode_import_payload_with_title(
+        manifest.created_at_ms,
+        &title,
+        transcript,
+        dest,
+        used_session_ids,
+        used_message_ids,
+        id_factory,
+    )
+}
+
+/// Builds an OpenCode V2 session-import payload matching the installed export format
+/// (`{ info: Session.Info, messages: Session.Message.Info[] }`), with fresh session/message IDs
+/// and a source→new ID remap. IDs that collide with known existing IDs are regenerated.
+pub(crate) fn build_opencode_import_payload_with_title(
+    base_time_ms: i64,
+    title: &str,
+    transcript: &[TranscriptMessage],
+    dest: &Path,
+    used_session_ids: &HashSet<String>,
+    used_message_ids: &HashSet<String>,
+    id_factory: &mut dyn FnMut(&str) -> String,
+) -> Result<(serde_json::Value, String, Vec<IdRemap>), TransferError> {
     let mut fresh_session_id = None;
     for _ in 0..32 {
         let candidate = id_factory("ses");
@@ -1124,7 +1151,7 @@ pub(crate) fn build_opencode_import_payload(
         })?;
         let requested = message
             .timestamp_ms
-            .unwrap_or_else(|| manifest.created_at_ms.saturating_add(index as i64 * 1000));
+            .unwrap_or_else(|| base_time_ms.saturating_add(index as i64 * 1000));
         let created = requested.max(prev_time.saturating_add(1));
         prev_time = created;
         created_times.push(created);
@@ -1152,15 +1179,8 @@ pub(crate) fn build_opencode_import_payload(
             })),
         }
     }
-    let first_time = created_times
-        .first()
-        .copied()
-        .unwrap_or(manifest.created_at_ms);
+    let first_time = created_times.first().copied().unwrap_or(base_time_ms);
     let last_time = created_times.last().copied().unwrap_or(first_time);
-    let title = format!(
-        "Imported portable handoff: {}",
-        truncate_chars(&manifest.source.session_title, 80)
-    );
     let payload = serde_json::json!({
         "info": {
             "id": fresh_session_id,
@@ -1864,6 +1884,440 @@ pub async fn launch_fresh_chat(
         },
         process_stdout,
         process_stderr,
+    })
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OpenInOpencodeOutcome {
+    pub source_agent: AgentKind,
+    pub source_session_id: String,
+    pub source_project: String,
+    pub source_title: String,
+    pub fresh_opencode_session_id: String,
+    pub opencode_title: String,
+    pub imported_message_count: usize,
+    pub handoff_chars: usize,
+    pub handoff_truncated: bool,
+    pub handoff_sha256: String,
+    pub context_compacted: bool,
+    pub full_transcript_imported: bool,
+    pub terminal_script: String,
+    pub terminal_opened: bool,
+    pub warnings: Vec<String>,
+}
+
+fn resolve_executable_for_script(bin: &str) -> String {
+    let path = Path::new(bin);
+    if !bin.contains('/') || !path.is_relative() {
+        return bin.to_string();
+    }
+    let absolute = std::env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    std::fs::canonicalize(&absolute)
+        .unwrap_or(absolute)
+        .to_string_lossy()
+        .to_string()
+}
+
+fn write_terminal_script(
+    script: &Path,
+    project: &Path,
+    opencode_bin: &str,
+    session_id: &str,
+    server: Option<&str>,
+) -> Result<(), TransferError> {
+    let bin = resolve_executable_for_script(opencode_bin);
+    let server_args = server
+        .map(|server| format!(" --server {}", shell_quote(server)))
+        .unwrap_or_default();
+    let content = format!(
+        "#!/bin/sh\n# CleanMyAgent: compacted handoff session {session_id}\ncd {} || exit 1\nexec {} --session {}{}\n",
+        shell_quote(&project.to_string_lossy()),
+        shell_quote(&bin),
+        shell_quote(session_id),
+        server_args
+    );
+    if let Some(parent) = script.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            TransferError::Failed(format!(
+                "could not create terminal launcher directory {}: {error}",
+                parent.display()
+            ))
+        })?;
+    }
+    std::fs::write(script, content).map_err(|error| {
+        TransferError::Failed(format!(
+            "could not write terminal launcher {}: {error}",
+            script.display()
+        ))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).map_err(
+            |error| {
+                TransferError::Failed(format!(
+                    "could not mark terminal launcher {} executable: {error}",
+                    script.display()
+                ))
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn open_terminal_with_script(
+    script: &Path,
+    opener_override: Option<&Path>,
+) -> Result<bool, TransferError> {
+    let opener = opener_override.map(Path::to_path_buf).or_else(|| {
+        std::env::var("CLEANMYAGENT_OPEN_TERMINAL_BIN")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    });
+    if let Some(opener) = opener {
+        let output = std::process::Command::new(&opener)
+            .arg(script)
+            .output()
+            .map_err(|error| {
+                TransferError::Failed(format!(
+                    "could not run terminal opener {}: {error}",
+                    opener.display()
+                ))
+            })?;
+        if !output.status.success() {
+            return Err(TransferError::Failed(format!(
+                "terminal opener {} failed: {}",
+                opener.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("open")
+            .args(["-a", "Terminal"])
+            .arg(script)
+            .output()
+            .map_err(|error| {
+                TransferError::Failed(format!("could not run `open -a Terminal`: {error}"))
+            })?;
+        if !output.status.success() {
+            return Err(TransferError::Failed(format!(
+                "`open -a Terminal` failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        for (program, prefix) in [
+            ("x-terminal-emulator", "-e"),
+            ("gnome-terminal", "--"),
+            ("konsole", "-e"),
+        ] {
+            let status = std::process::Command::new(program)
+                .arg(prefix)
+                .arg(script)
+                .output();
+            if let Ok(output) = status {
+                if output.status.success() {
+                    return Ok(true);
+                }
+            }
+        }
+        for program in ["kitty", "wezterm"] {
+            let mut command = std::process::Command::new(program);
+            if program == "wezterm" {
+                command.args(["start", "--"]);
+            }
+            command.arg(script);
+            if let Ok(output) = command.output() {
+                if output.status.success() {
+                    return Ok(true);
+                }
+            }
+        }
+        Err(TransferError::Failed(format!(
+            "no terminal opener found; run {} manually in a terminal",
+            script.display()
+        )))
+    }
+}
+
+async fn import_compacted_context_to_opencode(
+    import_profile: &ReaderProfile,
+    project: &Path,
+    context_text: &str,
+    title: &str,
+) -> Result<String, TransferError> {
+    let version = detect_version(import_profile).await.map_err(|error| {
+        TransferError::Unsupported(format!(
+            "could not detect installed OpenCode version for compacted context import: {error}"
+        ))
+    })?;
+    if !version.is_v2() {
+        return Err(TransferError::Unsupported(format!(
+            "installed OpenCode {} is not V2; compacted-context import requires OpenCode V2 `session import`",
+            version.raw
+        )));
+    }
+    if !help_supports(import_profile, &["session", "import"], "--directory").await {
+        return Err(TransferError::Unsupported(format!(
+            "installed OpenCode {} does not advertise `session import --directory`; refusing compacted-context import",
+            version.raw
+        )));
+    }
+    let listing = crate::readers::list_sessions(import_profile, &[project.to_path_buf()])
+        .await
+        .map_err(|error| {
+            TransferError::Failed(format!(
+                "could not list existing OpenCode sessions for ID collision checks: {error}"
+            ))
+        })?;
+    let used_session_ids: HashSet<String> = listing
+        .sessions
+        .iter()
+        .map(|session| session.id.clone())
+        .collect();
+    let transcript = vec![TranscriptMessage {
+        ordinal: 0,
+        role: MessageRole::User,
+        message_id: "compacted-handoff".to_string(),
+        turn_id: None,
+        timestamp_ms: Some(now_ms()),
+        text: context_text.to_string(),
+    }];
+    let mut factory = |prefix: &str| default_opencode_id_factory(prefix);
+    let (payload, fresh_id, remap) = build_opencode_import_payload_with_title(
+        now_ms(),
+        title,
+        &transcript,
+        project,
+        &used_session_ids,
+        &HashSet::new(),
+        &mut factory,
+    )?;
+    let temp_file = std::env::temp_dir().join(format!(
+        "cma-opencode-compact-{}.json",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let payload_bytes = serde_json::to_vec_pretty(&payload).map_err(|error| {
+        TransferError::Failed(format!(
+            "could not serialize OpenCode compacted-context payload: {error}"
+        ))
+    })?;
+    {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp_file).map_err(|error| {
+            TransferError::Failed(format!(
+                "could not create temporary compacted-context payload {}: {error}",
+                temp_file.display()
+            ))
+        })?;
+        if let Err(error) = file.write_all(&payload_bytes) {
+            let _ = std::fs::remove_file(&temp_file);
+            return Err(TransferError::Failed(format!(
+                "could not write temporary compacted-context payload: {error}"
+            )));
+        }
+    }
+    let mut args = vec![
+        "session".to_string(),
+        "import".to_string(),
+        temp_file.to_string_lossy().to_string(),
+        "--directory".to_string(),
+        project.to_string_lossy().to_string(),
+    ];
+    if let Some(server) = &import_profile.opencode_server {
+        args.push("--server".to_string());
+        args.push(server.clone());
+    }
+    let import_output = run_cli(import_profile, &args, 60).await;
+    let _ = std::fs::remove_file(&temp_file);
+    let import_output = import_output.map_err(|error| {
+        TransferError::Failed(format!("could not run OpenCode session import: {error}"))
+    })?;
+    let combined_lower = import_output.combined().to_ascii_lowercase();
+    if !import_output.success || combined_lower.contains("already exists") {
+        return Err(TransferError::Failed(format!(
+            "OpenCode compacted-context session import failed: {}",
+            import_output.one_line_error()
+        )));
+    }
+    let readback = read_session(import_profile, &[project.to_path_buf()], &fresh_id)
+        .await
+        .map_err(|error| {
+            TransferError::Failed(format!(
+                "OpenCode compacted-context import read-back failed: {error}"
+            ))
+        })?;
+    let project_matches = readback
+        .session
+        .project
+        .as_deref()
+        .and_then(|project| std::fs::canonicalize(project).ok())
+        .as_deref()
+        == Some(project);
+    let message_matches = readback.messages.len() == 1
+        && readback.messages[0].role == MessageRole::User
+        && readback.messages[0].text == context_text
+        && readback.messages[0].message_id == remap[0].new_message_id;
+    if !(project_matches && message_matches) {
+        return Err(TransferError::Failed(format!(
+            "OpenCode compacted-context import verification failed (project_matches={project_matches}, messages={}, expected=1)",
+            readback.messages.len()
+        )));
+    }
+    Ok(fresh_id)
+}
+
+/// Compacts the selected chat into the bounded portable handoff, imports it as a fresh OpenCode
+/// session in the source project directory via official `opencode session import`, then opens a
+/// new terminal window running `opencode --session <fresh-id>` in that directory.
+pub async fn open_compacted_in_opencode(
+    ctx: &AppContext,
+    source_agent: AgentKind,
+    source_session_id: &str,
+    source_profile_hint: Option<&str>,
+    source_project_hint: &Path,
+) -> Result<OpenInOpencodeOutcome, TransferError> {
+    open_compacted_in_opencode_with_opener(
+        ctx,
+        source_agent,
+        source_session_id,
+        source_profile_hint,
+        source_project_hint,
+        None,
+    )
+    .await
+}
+
+pub async fn open_compacted_in_opencode_with_opener(
+    ctx: &AppContext,
+    source_agent: AgentKind,
+    source_session_id: &str,
+    source_profile_hint: Option<&str>,
+    source_project_hint: &Path,
+    opener_override: Option<&Path>,
+) -> Result<OpenInOpencodeOutcome, TransferError> {
+    let project = canonical_dir(source_project_hint).map_err(|error| {
+        TransferError::InvalidInput(format!("source project directory: {error}"))
+    })?;
+    let scope = RecallScope::build(ctx, &[project.clone()], &[], false)
+        .map_err(TransferError::InvalidInput)?;
+    let candidates: Vec<&ReaderProfile> = scope
+        .profiles
+        .iter()
+        .filter(|profile| profile.agent == source_agent)
+        .collect();
+    let source_profile = match candidates.as_slice() {
+        [] => {
+            return Err(TransferError::InvalidInput(format!(
+                "no {} profile is configured",
+                source_agent.display_name()
+            )))
+        }
+        [only] => (*only).clone(),
+        many => source_profile_hint
+            .and_then(|hint| many.iter().find(|profile| profile.id == hint).copied())
+            .unwrap_or(many[0])
+            .clone(),
+    };
+
+    let bundle_dir = std::env::temp_dir().join(format!(
+        "cma-open-opencode-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let creation = create_bundle(
+        &scope,
+        source_agent,
+        Some(&source_profile.id),
+        source_session_id,
+        &project,
+        &bundle_dir,
+    )
+    .await;
+    let loaded = match creation {
+        Ok(_) => load_bundle(&bundle_dir),
+        Err(error) => Err(error),
+    };
+    let _ = std::fs::remove_dir_all(&bundle_dir);
+    let bundle = loaded?;
+    let manifest = &bundle.manifest;
+    if manifest.source.agent != source_agent || manifest.source.session_id != source_session_id {
+        return Err(TransferError::Failed(
+            "compacted handoff source provenance did not match the selected chat".to_string(),
+        ));
+    }
+    let context_text = crate::redact::visible_text(bundle.handoff_md.trim()).ok_or_else(|| {
+        TransferError::Failed("compacted handoff was empty after redaction".to_string())
+    })?;
+    if context_text.chars().count() > MAX_HANDOFF_CHARS {
+        return Err(TransferError::Failed(format!(
+            "compacted handoff exceeded the {MAX_HANDOFF_CHARS}-character bound"
+        )));
+    }
+    let title = format!(
+        "Compacted handoff: {} · {}",
+        source_agent.display_name(),
+        truncate_chars(&manifest.source.session_title, 64)
+    );
+    let import_profile = opencode_import_profile(ctx, &scope, &project);
+    let fresh_id =
+        import_compacted_context_to_opencode(&import_profile, &project, &context_text, &title)
+            .await?;
+    let script_path = app_state_dir()
+        .join("opencode-launch")
+        .join(format!("open-opencode-{fresh_id}.command"));
+    if let Err(error) = write_terminal_script(
+        &script_path,
+        &project,
+        &import_profile.opencode_bin,
+        &fresh_id,
+        import_profile.opencode_server.as_deref(),
+    ) {
+        return Err(TransferError::Failed(format!(
+            "compacted OpenCode chat {fresh_id} was created, but writing the terminal launcher failed: {error}. Run `{} --session {}` in {} to open it.",
+            import_profile.opencode_bin,
+            fresh_id,
+            project.display()
+        )));
+    }
+    if let Err(error) = open_terminal_with_script(&script_path, opener_override) {
+        return Err(TransferError::Failed(format!(
+            "compacted OpenCode chat {fresh_id} was created, but opening a new terminal failed: {error}. Run {} to open it.",
+            script_path.display()
+        )));
+    }
+    Ok(OpenInOpencodeOutcome {
+        source_agent,
+        source_session_id: source_session_id.to_string(),
+        source_project: project.display().to_string(),
+        source_title: manifest.source.session_title.clone(),
+        fresh_opencode_session_id: fresh_id,
+        opencode_title: title,
+        imported_message_count: 1,
+        handoff_chars: context_text.chars().count(),
+        handoff_truncated: manifest.handoff.truncated,
+        handoff_sha256: sha256_hex(context_text.as_bytes()),
+        context_compacted: true,
+        full_transcript_imported: false,
+        terminal_script: script_path.display().to_string(),
+        terminal_opened: true,
+        warnings: manifest.warnings.clone(),
     })
 }
 

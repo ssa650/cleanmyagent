@@ -230,13 +230,15 @@ pub enum CommandAction {
     Help,
     Refresh,
     Quit,
+    OpenInOpencode,
     Sort(SortCommand),
     Sidebar(SidebarCommand),
 }
 
-const COMMANDS: [(&str, CommandAction); 8] = [
+const COMMANDS: [(&str, CommandAction); 9] = [
     ("connect", CommandAction::Connect),
     ("model", CommandAction::Connect),
+    ("opencode", CommandAction::OpenInOpencode),
     ("help", CommandAction::Help),
     ("refresh", CommandAction::Refresh),
     ("sort", CommandAction::Sort(SortCommand::Cycle)),
@@ -437,7 +439,7 @@ pub fn command_ghost(value: &str) -> String {
         return String::new();
     };
     if rest.is_empty() {
-        return "  connect · model · sort · sidebar · help · refresh · quit".to_string();
+        return "  connect · model · opencode · sort · sidebar · help · refresh · quit".to_string();
     }
     if let Some((token, after)) = rest.split_once(char::is_whitespace) {
         let Some((name, _action)) = unique_command_for_token(token) else {
@@ -599,6 +601,10 @@ pub enum TuiEvent {
         failed: usize,
         last_error: Option<String>,
     },
+    OpenInOpencodeFinished {
+        key: SessionKey,
+        result: Result<crate::transfer::OpenInOpencodeOutcome, String>,
+    },
 }
 
 pub struct App {
@@ -642,6 +648,8 @@ pub struct App {
     pub sidebar_hint_rect: Cell<Rect>,
     pub modal_hotspots: RefCell<Vec<(ModalClick, Rect)>>,
     pub last_session_click: Option<(Instant, SessionKey)>,
+    pub opencode_open: Option<SessionKey>,
+    pub opencode_button_rect: Cell<Rect>,
 }
 
 impl App {
@@ -691,6 +699,8 @@ impl App {
             sidebar_hint_rect: Cell::new(empty_rect()),
             modal_hotspots: RefCell::new(Vec::new()),
             last_session_click: None,
+            opencode_open: None,
+            opencode_button_rect: Cell::new(empty_rect()),
         }
     }
 
@@ -802,6 +812,61 @@ impl App {
         let next = (current + delta).rem_euclid(Filter::ORDER.len() as isize) as usize;
         self.set_filter(Filter::ORDER[next]);
         self.focus = FocusArea::Sidebar;
+    }
+
+    fn start_open_in_opencode(&mut self) {
+        if self.opencode_open.is_some() {
+            self.toast(
+                "Opening the selected chat in OpenCode is already in progress…",
+                ToastTone::Info,
+            );
+            return;
+        }
+        if self.deleting || self.generation.is_some() {
+            self.toast(
+                "Wait for the current operation to finish before opening OpenCode",
+                ToastTone::Warning,
+            );
+            return;
+        }
+        let Some(session) = self.active_session().cloned() else {
+            self.toast("Select a chat first", ToastTone::Warning);
+            return;
+        };
+        let Some(project) = session
+            .project
+            .clone()
+            .filter(|project| !project.trim().is_empty())
+        else {
+            self.toast(
+                "This chat does not report a project directory to open OpenCode in",
+                ToastTone::Warning,
+            );
+            return;
+        };
+        let ctx = self.ctx.clone();
+        let tx = self.tx.clone();
+        let key = session.key();
+        self.opencode_open = Some(key.clone());
+        self.toast(
+            "Compacting context and opening OpenCode in a new terminal…",
+            ToastTone::Info,
+        );
+        let agent = session.agent;
+        let session_id = session.id.clone();
+        let profile = session.profile.clone();
+        tokio::spawn(async move {
+            let result = crate::transfer::open_compacted_in_opencode(
+                &ctx,
+                agent,
+                &session_id,
+                Some(&profile),
+                std::path::Path::new(&project),
+            )
+            .await
+            .map_err(|error| error.to_string());
+            let _ = tx.send(TuiEvent::OpenInOpencodeFinished { key, result });
+        });
     }
 
     fn open_sort_menu(&mut self) {
@@ -1050,6 +1115,10 @@ impl App {
                 }
                 if rect_contains(self.sort_button_rect.get(), col, row) {
                     self.open_sort_menu();
+                    return;
+                }
+                if rect_contains(self.opencode_button_rect.get(), col, row) {
+                    self.start_open_in_opencode();
                     return;
                 }
                 if rect_contains(self.connect_button_rect.get(), col, row)
@@ -1579,6 +1648,22 @@ impl App {
                     self.refresh_preview();
                 }
             }
+            TuiEvent::OpenInOpencodeFinished { key: _key, result } => {
+                self.opencode_open = None;
+                match result {
+                    Ok(outcome) => self.toast(
+                        format!(
+                            "Opened in OpenCode (compacted context) — new terminal started ({} chars)",
+                            outcome.handoff_chars
+                        ),
+                        ToastTone::Success,
+                    ),
+                    Err(error) => self.toast(
+                        format!("Could not open in OpenCode: {error}"),
+                        ToastTone::Error,
+                    ),
+                }
+            }
             TuiEvent::ApiModelsLoaded {
                 provider,
                 auth,
@@ -1780,6 +1865,7 @@ impl App {
                     self.set_filter(Filter::ORDER[Filter::ORDER.len() - 1]);
                 }
                 KeyCode::Left | KeyCode::Tab | KeyCode::BackTab => {}
+                KeyCode::Char('o') if !ctrl && !alt => self.start_open_in_opencode(),
                 KeyCode::Char('/') => {
                     self.prompt_active = true;
                     self.prompt_value = "/".to_string();
@@ -1861,6 +1947,7 @@ impl App {
             }
             KeyCode::Char('c') => self.selected.clear(),
             KeyCode::Char('i') => self.start_ai_flow(),
+            KeyCode::Char('o') => self.start_open_in_opencode(),
             KeyCode::Char('d') | KeyCode::Delete => self.open_delete(),
             KeyCode::Enter => {
                 self.inspector_open = !self.inspector_open;
@@ -1941,6 +2028,7 @@ impl App {
                     CommandAction::Help => self.modal = Some(Modal::Help { scroll: 0 }),
                     CommandAction::Refresh => self.refresh_preview(),
                     CommandAction::Quit => self.should_quit = true,
+                    CommandAction::OpenInOpencode => self.start_open_in_opencode(),
                     CommandAction::Sort(command) => self.apply_sort_command(command),
                     CommandAction::Sidebar(command) => self.apply_sidebar_command(command),
                 }
@@ -3297,6 +3385,10 @@ mod tests {
             Some((CommandAction::Connect, "model"))
         );
         assert_eq!(
+            resolve_command("/opencode"),
+            Some((CommandAction::OpenInOpencode, "opencode"))
+        );
+        assert_eq!(
             resolve_command("/c"),
             Some((CommandAction::Connect, "connect"))
         );
@@ -3367,10 +3459,11 @@ mod tests {
         assert!(!command_like("/firebase"));
         assert_eq!(
             command_ghost("/"),
-            "  connect · model · sort · sidebar · help · refresh · quit"
+            "  connect · model · opencode · sort · sidebar · help · refresh · quit"
         );
         assert_eq!(command_ghost("/con"), "nect");
         assert_eq!(command_ghost("/mod"), "el");
+        assert_eq!(command_ghost("/op"), "encode");
         assert_eq!(command_ghost("/so"), "rt");
         assert_eq!(command_ghost("/si"), "debar");
         assert_eq!(command_ghost("/s"), "");
@@ -4030,5 +4123,79 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
         assert_eq!(app.focus, FocusArea::Sessions);
+    }
+
+    #[test]
+    fn open_in_opencode_button_renders_and_guards_no_selection_missing_project_and_busy() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut app = test_app(140);
+        app.loading = false;
+        app.now_ms = now_ms();
+        let mut session = sample_session("ses_a");
+        session.project = None;
+        app.report.sessions = vec![session];
+        let backend = TestBackend::new(140, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let rect = app.opencode_button_rect.get();
+        assert!(rect.width >= 18, "button rect: {rect:?}");
+        let mut label = String::new();
+        for x in rect.x..rect.x + rect.width {
+            if let Some(cell) = terminal.backend().buffer().cell((x, rect.y)) {
+                label.push_str(cell.symbol());
+            }
+        }
+        assert!(
+            label.contains("Open in OpenCode"),
+            "footer button label was {label:?}"
+        );
+
+        // Clicking the button without a reported project shows a warning and does not spawn.
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 2,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.opencode_open.is_none());
+        assert!(app
+            .toast
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("project directory"));
+
+        // Busy state is guarded.
+        let mut session = sample_session("ses_b");
+        session.project = Some("/tmp/demo".into());
+        app.report.sessions = vec![session];
+        app.deleting = true;
+        app.start_open_in_opencode();
+        assert!(app.opencode_open.is_none());
+        assert!(app
+            .toast
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Wait for the current operation"));
+
+        // `/opencode` with no active session warns instead of spawning.
+        app.deleting = false;
+        app.report.sessions.clear();
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "opencode".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(app.prompt_value, "/opencode");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.opencode_open.is_none());
+        assert!(app
+            .toast
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Select a chat first"));
     }
 }

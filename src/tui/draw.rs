@@ -42,6 +42,28 @@ fn plain_padded(text: String, width: usize, style: Style) -> Line<'static> {
     padded_line(vec![Span::styled(clipped, style)], width, style)
 }
 
+fn clip_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let width = display_width(&span.content);
+        if used + width <= max_width {
+            used += width;
+            out.push(span);
+            continue;
+        }
+        let remaining = max_width.saturating_sub(used);
+        if remaining > 0 {
+            out.push(Span::styled(
+                truncate_display(&span.content, remaining),
+                span.style,
+            ));
+        }
+        break;
+    }
+    out
+}
+
 fn toast_color(tone: ToastTone) -> Color {
     match tone {
         ToastTone::Info => PRIMARY,
@@ -152,6 +174,7 @@ impl App {
         self.connect_button_rect.set(empty);
         self.sidebar_model_rect.set(empty);
         self.sidebar_hint_rect.set(empty);
+        self.opencode_button_rect.set(empty);
         self.modal_hotspots.borrow_mut().clear();
         frame.render_widget(
             Block::default().style(Style::default().bg(BG).fg(TEXT)),
@@ -447,13 +470,75 @@ impl App {
                 spans.push(fg(*label, TEXT_FAINT));
             }
         }
-        let rect = Rect {
-            x: area.x + 1,
-            y: area.y,
-            width: area.width.saturating_sub(2),
-            height: 1,
-        };
-        frame.render_widget(Paragraph::new(padded_line(spans, width, style)), rect);
+        let show_button = self.active_session().is_some()
+            && !self.deleting
+            && self.generation.is_none()
+            && width >= 36;
+        if show_button {
+            let label = if self.opencode_open.is_some() {
+                " ◌ Opening in OpenCode… "
+            } else {
+                " Open in OpenCode "
+            };
+            let button_width = display_width(label).min(width) as u16;
+            let button_x = area
+                .x
+                .saturating_add(1)
+                .saturating_add(width.saturating_sub(button_width as usize) as u16);
+            let button_rect = Rect {
+                x: button_x,
+                y: area.y,
+                width: button_width,
+                height: 1,
+            };
+            self.opencode_button_rect.set(button_rect);
+            let gap = 1usize;
+            let left_width = width
+                .saturating_sub(button_width as usize)
+                .saturating_sub(gap);
+            let left_rect = Rect {
+                x: area.x + 1,
+                y: area.y,
+                width: left_width as u16,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(padded_line(
+                    clip_spans(spans, left_width),
+                    left_width,
+                    style,
+                )),
+                left_rect,
+            );
+            let button_style = if self.opencode_open.is_some() {
+                Style::default().bg(ELEMENT).fg(PRIMARY)
+            } else {
+                Style::default()
+                    .bg(PRIMARY)
+                    .fg(BG)
+                    .add_modifier(Modifier::BOLD)
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(label, button_style))),
+                button_rect,
+            );
+        } else {
+            let left_width = width;
+            let rect = Rect {
+                x: area.x + 1,
+                y: area.y,
+                width: area.width.saturating_sub(2),
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(padded_line(
+                    clip_spans(spans, left_width),
+                    left_width,
+                    style,
+                )),
+                rect,
+            );
+        }
     }
 
     fn draw_sidebar(&self, frame: &mut Frame, area: Rect) {
@@ -1560,6 +1645,7 @@ impl App {
             ("a / c", "Select all visible / clear selection", false),
             ("d", "Delete active or selected sessions via official interfaces", false),
             ("i", "AI synopsis for active or selected sessions", false),
+            ("o · button", "Open active chat in OpenCode: compact context, create a fresh OpenCode session, open a new terminal in the source project directory", false),
             ("r / ?", "Refresh preview / open this help", false),
             ("q", "Quit", false),
             ("", "", false),
@@ -1570,6 +1656,7 @@ impl App {
             ("/sidebar", "Enter/focus sidebar; run again while in sidebar to collapse it", false),
             ("/sidebar enter", "Expand and focus the sidebar", false),
             ("/sidebar collapse", "Collapse the sidebar and return to sessions", false),
+            ("/opencode", "Open active chat in OpenCode (compacts context and starts a new terminal)", false),
             ("/refresh", "Refresh the preview", false),
             ("/help", "Show this help", false),
             ("/quit", "Exit", false),

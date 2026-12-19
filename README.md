@@ -258,6 +258,7 @@ Run `cma` in a terminal. The TUI is a Rust/ratatui rendering of the same preview
 | `a` / `c` | Select all visible / clear selection |
 | `d` | Review and confirm deletion (official interfaces only) |
 | `i` | AI synopsis for active/selected sessions |
+| `o` or button: **Open in OpenCode** | Compact the active chat into the bounded handoff, import it as a fresh OpenCode session in the chat's source project directory, then open a new terminal running `opencode --session <fresh-id>` in that directory |
 | `r` / `?` | Refresh preview / help and adapter notes |
 | `q` / `Ctrl+C` | Quit |
 
@@ -271,6 +272,24 @@ TUI deletion rules:
 - Targets that are running, activity-unknown, or deletion-unsupported are skipped by the cleanup service and listed as skipped in the result dialog.
 - The result dialog reports verified / skipped / failed after re-listing.
 
+### Open in OpenCode
+
+Select a Codex, Claude Code, or OpenCode chat and press `o`, run `/opencode`, or click the **Open in OpenCode** button on the right side of the TUI footer.
+
+What it does:
+
+1. Reads the selected chat through the same read-only official reader used by transfer and builds the bounded portable handoff (≤ 6000 characters, redacted visible user/assistant context only — no raw tool output, reasoning, attachments, or credentials).
+2. Imports that **compacted handoff only** as a single user message into a fresh OpenCode V2 session titled `Compacted handoff: <agent> · <title>` using the official `opencode session import --directory <source-project-dir>` interface (fresh `ses_…`/`msg_…` IDs with collision checks; the full `transcript.jsonl` is **not** imported). The import is read back and verified before the terminal is opened.
+3. Writes a launcher script under `$CLEANMYAGENT_HOME (or ~/.local/state/cleanmyagent)/opencode-launch/open-opencode-<session-id>.command` that `cd`s to the chat's source project directory and runs `opencode --session <fresh-id>` (plus `--server <url>` when an OpenCode server is configured).
+4. Opens a new terminal window running that launcher. On macOS this uses `open -a Terminal <script>`; on Linux it tries common terminal emulators. The selected OpenCode CLI is the same resolved `CLEANMYAGENT_OPENCODE_BIN`/`opencode` used elsewhere.
+
+Requirements/notes:
+
+- OpenCode V2 must be installed and advertise `session import --directory`; V1 or unsupported versions fail with a toast instead of fabricating support.
+- The source chat, source project directory, git state, and bundle are not modified (only the new OpenCode session and launcher script are created).
+- The button shows `◌ Opening in OpenCode…` while in progress and is hidden during deletion/summarization. Errors appear as toasts; nothing is launched if the project directory is missing or the chat has no project.
+- Set `CLEANMYAGENT_OPEN_TERMINAL_BIN` to a wrapper executable in tests/automation to override the terminal opener (it receives the launcher script path as its only argument).
+
 ### Slash commands and `/connect`
 
 | Command | Action |
@@ -279,6 +298,7 @@ TUI deletion rules:
 | `/sidebar` | Enter/focus the sidebar (expanding it if collapsed). Run it again while the sidebar is focused to collapse it. |
 | `/sidebar enter` (aliases `open`, `show`, `expand`, `focus`) | Expand and focus the sidebar |
 | `/sidebar collapse` (aliases `close`, `hide`, `exit`) | Collapse the sidebar and return to the sessions page |
+| `/opencode` | Same as pressing `o` or clicking the **Open in OpenCode** footer button: compact the active chat's context, create a fresh OpenCode session in the chat's source project directory via official `opencode session import`, verify read-back, and open a new terminal with `opencode --session <fresh-id>` there |
 | `/connect` | Connect a model provider, then pick a model |
 | `/model` | Same connection manager: switch active, remove with `x`, or add |
 | `/refresh` | Refresh the preview |
@@ -309,6 +329,7 @@ CLEANMYAGENT_CODEX_BIN=codex              # Codex executable (mocked in tests)
 CLEANMYAGENT_OPENCODE_BIN=opencode        # OpenCode executable (mocked in tests)
 CLEANMYAGENT_OPENCODE_DIR=/path/project   # alternative to --opencode-dir
 CLEANMYAGENT_OPENCODE_SERVER=http://127.0.0.1:PORT  # selected existing OpenCode server (or --opencode-server)
+CLEANMYAGENT_OPEN_TERMINAL_BIN=...        # optional override for the new-terminal opener used by "Open in OpenCode"
 OPENCODE_PASSWORD=...                     # password for a password-protected selected OpenCode server (CLI convention)
 CLEANMYAGENT_CLAUDE_HELPER=/path/cma-claude-sessions
 CLEANMYAGENT_CLAUDE_BIN=claude            # Claude Code CLI for /connect + summaries
@@ -332,9 +353,10 @@ The Rust test suite uses only **mocked adapters / fake executables and disposabl
 - `tests/recall_mcp.rs` — synthetic Codex/Claude/OpenCode fixtures: full-items paging and chronological normalization, `itemsView:full` fallback to `thread/items/list`, legacy protocol without `itemsView`, repeated-cursor truncation, compaction markers, unsupported/missing methods, CODEX_HOME mismatch fail-closed, Claude pagination/compaction/tool/private-prompt exclusion/redaction/worktree scope, OpenCode V2 message API paging/compaction/redaction/symlink-escape filtering/V1 rejection, real Claude Agent SDK helper read on a synthetic disposable transcript, real MCP stdio protocol (`initialize` → `tools/list` → both `tools/call`s), scope/cursor/ref tamper and replay rejection, cross-profile shared-ID isolation, pagination, bounded excerpt windows, hostile transcript text marked untrusted, stale refs/cursors, and `recall setup` version detection/no-write verification.
 - `tests/transfer.rs` — all **six handoff directions** (`codex→claude`, `codex→opencode`, `claude→codex`, `claude→opencode`, `opencode→codex`, `opencode→claude`) with synthetic source fixtures: bounded redacted bundles, deterministic handoff fields, inspect/tamper/symlink/version/unredacted rejection, repo mismatch/worktree/dirty/uncommitted git warnings without branch or source changes, preview-never-launches and explicit `--yes` fresh-chat launch argument/prompt checks for all three target CLIs, OpenCode native import preview/apply with fresh-ID collision checks/remap/read-back/export verification, failed import, corrupted read-back, V1/missing-format-flag rejection, official Claude→Codex `/import` guidance, unsupported routes using portable handoff, and source/bundle immutability. Unit tests in `src/transfer.rs` cover ID-collision regeneration/remapping, all-colliding generator failure, and handoff truncation bounds.
 - `tests/real_clients.rs` (skipped if the corresponding real binary is unavailable) — disposable-profile registration and discovery: real `codex mcp add`/`list`/`get` + `codex app-server` `mcpServerStatus/list` returning both tools, with regular and DeepSeek `CODEX_HOME` configs kept separate; real Claude Code CLI `mcp add` + `mcp list` Connected health check; real OpenCode V2 `mcp add` (writes `mcp.servers.chat_history` with `type: "local"`) + disposable `opencode serve`/`mcp list` and connected MCP status; real Codex app-server reader initialize/list on an empty disposable `CODEX_HOME`.
-- Unit tests in `src/model.rs`, `src/main.rs`, `src/agents/opencode.rs`, `src/agents/claude.rs`, `src/redact.rs`, `src/recall.rs`, `src/transfer.rs`, and `src/tui/mod.rs` — formatting, selector parsing, CLI argument parsing, activity/probe logic, redaction/private-block stripping, token signing/tamper checks, key-file mode 0600, OpenCode version parsing, scope policy, sort/sidebar/autocomplete/mouse TUI behavior, and transfer helpers.
+- Unit tests in `src/model.rs`, `src/main.rs`, `src/agents/opencode.rs`, `src/agents/claude.rs`, `src/redact.rs`, `src/recall.rs`, `src/transfer.rs`, and `src/tui/mod.rs` — formatting, selector parsing, CLI argument parsing, activity/probe logic, redaction/private-block stripping, token signing/tamper checks, key-file mode 0600, OpenCode version parsing, scope policy, sort/sidebar/autocomplete/mouse TUI behavior, the Open in OpenCode footer button/hotkey/command guards, and transfer helpers.
+- `tests/transfer.rs` — additional Open in OpenCode coverage: compacts a Codex chat into the bounded handoff, imports a single verified OpenCode session in the source project directory, generates and executes the terminal launcher (`opencode --session <fresh-id>` with cwd = source project dir), leaves the source fixture/git state unchanged, and fails closed on V1.
 
-Total tests: 33 library unit tests + 2 main + 4 adapter + 5 cleanup + 7 recall/MCP + 4 transfer + 4 real-client = **59 tests**.
+Total tests: 34 library unit tests + 2 main + 4 adapter + 5 cleanup + 7 recall/MCP + 5 transfer + 4 real-client = **61 tests**.
 
 No real user chats, configs, or agent stores are listed, modified, or deleted by the test suite. All tests use mocked executables, synthetic fixtures, or brand-new disposable `HOME`/`CODEX_HOME`/`CLAUDE_CONFIG_DIR`/XDG directories. Real-client tests run against those disposable profiles only. Model-driven tool calls and the DeepSeek Codex model smoke test were **not** run because they spend tokens and require explicit approval; protocol-level tests and client registration/health checks do not call a model.
 
