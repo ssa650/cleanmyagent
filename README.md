@@ -26,9 +26,26 @@ No code path in CleanMyAgent deletes or edits transcripts, `opencode.db`, Codex 
 
 | Selection | Behavior |
 |---|---|
-| `CODEX_HOME` / `--codex-home` | Passed to `codex app-server` and shown as the Codex **profile** (for example `default` for `~/.codex`, `codex-openrouter` for `~/.codex-openrouter`). Listing never mixes profiles. |
+| `CODEX_HOME` / `--codex-home` | Explicitly selects one Codex profile/store. When neither is set (and `CLEANMYAGENT_CODEX_HOME` is unset), CleanMyAgent lists `~/.codex` **and** auto-discovers sibling profile directories named `~/.codex-*` that look like Codex homes (`config.toml`, `sessions/`, `history.jsonl`, state/log databases, or session index), for example `~/.codex-openrouter` for a DeepSeek/OpenRouter setup. Each home stays a separate profile (`default`, `codex-openrouter`, …) passed as its own `CODEX_HOME` to `codex app-server`; sessions are labeled with their profile and deletion is routed back through the matching profile. An explicit `CODEX_HOME`/`--codex-home` disables auto-discovery and selects only that profile. |
 | `CLAUDE_CONFIG_DIR` / `--claude-home` | Passed to the Agent SDK helper as the Claude profile. |
 | Current directory / `--opencode-dir` | `opencode session list --format json` lists the current project; use `--opencode-dir <path>` to choose another OpenCode project directory. |
+
+Multiple Codex profiles:
+
+```bash
+# Auto-discover ~/.codex plus ~/.codex-* (for example ~/.codex-openrouter with DeepSeek)
+cma preview --agent codex
+cma                         # TUI shows both profiles in one list, labeled by profile
+
+# Explicitly select only one profile when needed
+cma preview --agent codex --codex-home ~/.codex-openrouter
+CODEX_HOME=~/.codex-openrouter cma preview --agent codex
+
+# Recall/MCP/transfer default to all discovered Codex profiles; use --profile to choose explicit ids
+cma recall search "retry logic" --root /repo --json
+```
+
+`cma doctor` lists every discovered Codex profile and its `CODEX_HOME`; JSON preview/cleanup/doctor output includes a `codex_profiles` array. Cleanup refreshes each profile adapter separately and refuses ambiguous deletion if the same session id exists in more than one selected profile.
 
 ## Build
 
@@ -322,7 +339,7 @@ AI synopses are opt-in per connection and require confirmation. After the offici
 ## Environment variables
 
 ```bash
-CODEX_HOME=/path/to/.codex                # selects the Codex profile (higher priority than CLEANMYAGENT_CODEX_HOME)
+CODEX_HOME=/path/to/.codex                # selects one explicit Codex profile, disabling ~/.codex-* auto-discovery (higher priority than CLEANMYAGENT_CODEX_HOME)
 CLAUDE_CONFIG_DIR=/path/to/.claude        # selects the Claude profile
 CLEANMYAGENT_HOME=/path/to/config-state   # overrides config/state directory (also for AI config and caches)
 CLEANMYAGENT_CODEX_BIN=codex              # Codex executable (mocked in tests)
@@ -355,8 +372,9 @@ The Rust test suite uses only **mocked adapters / fake executables and disposabl
 - `tests/real_clients.rs` (skipped if the corresponding real binary is unavailable) — disposable-profile registration and discovery: real `codex mcp add`/`list`/`get` + `codex app-server` `mcpServerStatus/list` returning both tools, with regular and DeepSeek `CODEX_HOME` configs kept separate; real Claude Code CLI `mcp add` + `mcp list` Connected health check; real OpenCode V2 `mcp add` (writes `mcp.servers.chat_history` with `type: "local"`) + disposable `opencode serve`/`mcp list` and connected MCP status; real Codex app-server reader initialize/list on an empty disposable `CODEX_HOME`.
 - Unit tests in `src/model.rs`, `src/main.rs`, `src/agents/opencode.rs`, `src/agents/claude.rs`, `src/redact.rs`, `src/recall.rs`, `src/transfer.rs`, and `src/tui/mod.rs` — formatting, selector parsing, CLI argument parsing, activity/probe logic, redaction/private-block stripping, token signing/tamper checks, key-file mode 0600, OpenCode version parsing, scope policy, sort/sidebar/autocomplete/mouse TUI behavior, the Open in OpenCode footer button/hotkey/command guards, and transfer helpers.
 - `tests/transfer.rs` — additional Open in OpenCode coverage: compacts a Codex chat into the bounded handoff, imports a single verified OpenCode session in the source project directory, generates and executes the terminal launcher (`opencode --session <fresh-id>` with cwd = source project dir), leaves the source fixture/git state unchanged, and fails closed on V1.
+- `tests/multi_codex.rs` — synthetic `~/.codex` plus `~/.codex-openrouter` homes with a dispatcher mock: default preview lists sessions from both profiles labeled `default` and `codex-openrouter`, unrelated `~/.codex-*` directories are ignored, human/JSON preview and doctor include `codex_profiles`, default recall/MCP scope searches both profiles, and explicit `CODEX_HOME` / `--codex-home` selects only that profile. `tests/cleanup.rs` also covers multi-profile preview and per-profile delete routing plus refusal of ambiguous duplicate-id deletion.
 
-Total tests: 34 library unit tests + 2 main + 4 adapter + 5 cleanup + 7 recall/MCP + 5 transfer + 4 real-client = **61 tests**.
+Total tests: 35 library unit tests + 2 main + 4 adapter + 6 cleanup + 7 recall/MCP + 5 transfer + 4 real-client + 1 multi-Codex = **64 tests**.
 
 No real user chats, configs, or agent stores are listed, modified, or deleted by the test suite. All tests use mocked executables, synthetic fixtures, or brand-new disposable `HOME`/`CODEX_HOME`/`CLAUDE_CONFIG_DIR`/XDG directories. Real-client tests run against those disposable profiles only. Model-driven tool calls and the DeepSeek Codex model smoke test were **not** run because they spend tokens and require explicit approval; protocol-level tests and client registration/health checks do not call a model.
 

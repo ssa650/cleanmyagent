@@ -16,8 +16,13 @@ fn write_script(path: &Path, body: &str) -> PathBuf {
 }
 
 fn base_ctx(temp: &Path) -> AppContext {
+    let codex_home = temp.join("codex-home");
     AppContext {
-        codex_home: temp.join("codex-home"),
+        codex_home: codex_home.clone(),
+        codex_profiles: vec![cleanmyagent::context::CodexProfile {
+            label: "default".into(),
+            home: codex_home,
+        }],
         codex_bin: "codex".into(),
         opencode_bin: "opencode".into(),
         opencode_dir: temp.join("project"),
@@ -334,6 +339,10 @@ async fn codex_real_app_server_with_disposable_empty_profile_lists_cleanly() {
     ctx.codex_home = temp.path().join("codex-empty-profile");
     std::fs::create_dir_all(&ctx.codex_home).unwrap();
     ctx.codex_profile = "empty-disposable".into();
+    ctx.codex_profiles = vec![cleanmyagent::context::CodexProfile {
+        label: "empty-disposable".into(),
+        home: ctx.codex_home.clone(),
+    }];
     let adapter = CodexAdapter::new(ctx);
     match adapter.list().await {
         Ok(listed) => {

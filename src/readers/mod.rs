@@ -40,13 +40,21 @@ pub struct ReaderProfile {
 
 impl ReaderProfile {
     pub fn from_context(ctx: &AppContext) -> Vec<Self> {
+        let mut profiles = Vec::new();
+        for codex in ctx.all_codex_profiles() {
+            let mut profile = Self::for_agent(AgentKind::Codex, codex.label, ctx);
+            profile.location = codex.home;
+            profiles.push(profile);
+        }
+        profiles.push(Self::for_agent(
+            AgentKind::OpenCode,
+            ctx.opencode_profile.clone(),
+            ctx,
+        ));
         let mut claude = Self::for_agent(AgentKind::ClaudeCode, ctx.claude_profile.clone(), ctx);
         claude.include_worktrees = false;
-        vec![
-            Self::for_agent(AgentKind::Codex, ctx.codex_profile.clone(), ctx),
-            Self::for_agent(AgentKind::OpenCode, ctx.opencode_profile.clone(), ctx),
-            claude,
-        ]
+        profiles.push(claude);
+        profiles
     }
 
     pub fn for_agent(agent: AgentKind, id: String, ctx: &AppContext) -> Self {

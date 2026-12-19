@@ -21,11 +21,15 @@ impl CleanupService {
     }
 
     pub fn from_context(ctx: &AppContext) -> Self {
-        let adapters: Vec<Arc<dyn AgentAdapter>> = vec![
-            Arc::new(CodexAdapter::new(ctx.clone())),
-            Arc::new(OpenCodeAdapter::new(ctx.clone())),
-            Arc::new(ClaudeAdapter::new(ctx.clone())),
-        ];
+        let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
+        for profile in ctx.all_codex_profiles() {
+            let mut profile_ctx = ctx.clone();
+            profile_ctx.codex_home = profile.home;
+            profile_ctx.codex_profile = profile.label;
+            adapters.push(Arc::new(CodexAdapter::new(profile_ctx)));
+        }
+        adapters.push(Arc::new(OpenCodeAdapter::new(ctx.clone())));
+        adapters.push(Arc::new(ClaudeAdapter::new(ctx.clone())));
         Self { adapters }
     }
 
@@ -33,30 +37,25 @@ impl CleanupService {
         &self.adapters
     }
 
-    fn adapter_for(&self, agent: AgentKind) -> Option<Arc<dyn AgentAdapter>> {
-        self.adapters
-            .iter()
-            .find(|adapter| adapter.agent() == agent)
-            .cloned()
-    }
-
     /// Read-only preview of every adapter. This is the default operation.
     pub async fn preview(&self) -> PreviewReport {
         let mut join_set = JoinSet::new();
-        for adapter in &self.adapters {
+        for (index, adapter) in self.adapters.iter().enumerate() {
             let adapter = Arc::clone(adapter);
             join_set.spawn(async move {
                 let agent = adapter.agent();
                 let result = adapter.list().await;
-                (agent, result)
+                (index, agent, result)
             });
         }
-        let mut results: HashMap<AgentKind, Result<AdapterListResult, AdapterError>> =
-            HashMap::new();
+        let mut results: Vec<Option<(AgentKind, Result<AdapterListResult, AdapterError>)>> =
+            (0..self.adapters.len()).map(|_| None).collect();
         while let Some(joined) = join_set.join_next().await {
             match joined {
-                Ok((agent, result)) => {
-                    results.insert(agent, result);
+                Ok((index, agent, result)) => {
+                    if let Some(slot) = results.get_mut(index) {
+                        *slot = Some((agent, result));
+                    }
                 }
                 Err(error) => {
                     // A panicking mock/adapter shouldn't take down the preview; it is reported below.
@@ -66,14 +65,14 @@ impl CleanupService {
         }
 
         let mut report = PreviewReport::empty(now_ms());
-        let mut seen_keys: HashSet<SessionKey> = HashSet::new();
-        for adapter in &self.adapters {
+        let mut seen_keys: HashSet<(AgentKind, String, String)> = HashSet::new();
+        for (index, adapter) in self.adapters.iter().enumerate() {
             let agent = adapter.agent();
-            match results.remove(&agent) {
-                Some(Ok(list)) => {
+            match results[index].take() {
+                Some((_, Ok(list))) => {
                     let count = list.sessions.len();
                     for session in list.sessions {
-                        let key = session.key();
+                        let key = (session.agent, session.profile.clone(), session.id.clone());
                         if seen_keys.insert(key) {
                             report.sessions.push(session);
                         }
@@ -92,7 +91,7 @@ impl CleanupService {
                         source: list.source,
                     });
                 }
-                Some(Err(error)) => {
+                Some((_, Err(error))) => {
                     let message = error.to_string();
                     report.issues.push(AdapterIssue {
                         agent,
@@ -122,11 +121,12 @@ impl CleanupService {
                 }
             }
         }
-        // Newest first; ties broken by agent and id so output is deterministic.
+        // Newest first; ties broken by agent, profile and id so output is deterministic.
         report.sessions.sort_by(|a, b| {
             b.updated_at_ms
                 .cmp(&a.updated_at_ms)
                 .then_with(|| a.agent.cmp(&b.agent))
+                .then_with(|| a.profile.cmp(&b.profile))
                 .then_with(|| a.id.cmp(&b.id))
         });
         report
@@ -163,7 +163,13 @@ impl CleanupService {
             if indices.is_empty() {
                 continue;
             }
-            let Some(adapter) = self.adapter_for(agent) else {
+            let agent_adapters: Vec<Arc<dyn AgentAdapter>> = self
+                .adapters
+                .iter()
+                .filter(|adapter| adapter.agent() == agent)
+                .cloned()
+                .collect();
+            if agent_adapters.is_empty() {
                 for index in indices {
                     items[index] = Some(missing_item(
                         &unique[index],
@@ -173,38 +179,79 @@ impl CleanupService {
                     ));
                 }
                 continue;
-            };
+            }
 
-            // Always refresh through the official listing interface before deleting.
-            let fresh_list = match adapter.list().await {
-                Ok(list) => list,
-                Err(error) => {
-                    for index in indices {
-                        items[index] = Some(missing_item(
-                            &unique[index],
+            // Always refresh through the official listing interface before deleting. With
+            // multiple profiles for one agent (for example ~/.codex and ~/.codex-openrouter),
+            // each profile adapter is refreshed separately and stays isolated.
+            let mut refresh_errors: Vec<Option<String>> = Vec::new();
+            let mut fresh_by_adapter: Vec<HashMap<String, SessionRecord>> = Vec::new();
+            for adapter in &agent_adapters {
+                match adapter.list().await {
+                    Ok(list) => {
+                        refresh_errors.push(None);
+                        fresh_by_adapter.push(
+                            list.sessions
+                                .into_iter()
+                                .map(|session| (session.id.clone(), session))
+                                .collect(),
+                        );
+                    }
+                    Err(error) => {
+                        refresh_errors.push(Some(error.to_string()));
+                        fresh_by_adapter.push(HashMap::new());
+                    }
+                }
+            }
+            let refresh_failures: Vec<String> = refresh_errors
+                .iter()
+                .enumerate()
+                .filter_map(|(pos, error)| {
+                    error
+                        .as_ref()
+                        .map(|message| format!("profile #{}: {message}", pos + 1))
+                })
+                .collect();
+
+            let mut awaiting_verification: Vec<Vec<(usize, SessionRecord)>> =
+                vec![Vec::new(); agent_adapters.len()];
+            for index in &indices {
+                let selector = &unique[*index];
+                let matches: Vec<usize> = (0..agent_adapters.len())
+                    .filter(|pos| fresh_by_adapter[*pos].contains_key(&selector.id))
+                    .collect();
+                if matches.is_empty() {
+                    if !refresh_failures.is_empty() {
+                        items[*index] = Some(missing_item(
+                            selector,
                             CleanupStatus::Failed {
-                                reason: format!("could not refresh the official session list before deletion: {error}"),
+                                reason: format!(
+                                    "could not refresh the official session list before deletion: {}",
+                                    refresh_failures.join("; ")
+                                ),
+                            },
+                        ));
+                    } else {
+                        items[*index] = Some(missing_item(
+                            selector,
+                            CleanupStatus::Skipped {
+                                reason: "session was not found when the official list was refreshed before deletion".to_string(),
                             },
                         ));
                     }
                     continue;
                 }
-            };
-            let mut fresh_by_id: HashMap<String, SessionRecord> = HashMap::new();
-            for session in fresh_list.sessions {
-                fresh_by_id.insert(session.id.clone(), session);
-            }
-
-            let mut awaiting_verification: Vec<(usize, SessionRecord)> = Vec::new();
-            for index in &indices {
-                let selector = &unique[*index];
-                let Some(fresh) = fresh_by_id.get(&selector.id).cloned() else {
+                if matches.len() > 1 {
                     items[*index] = Some(missing_item(
                         selector,
-                        CleanupStatus::Skipped {
-                            reason: "session was not found when the official list was refreshed before deletion".to_string(),
+                        CleanupStatus::Failed {
+                            reason: "session id exists in more than one selected profile; refusing ambiguous deletion".to_string(),
                         },
                     ));
+                    continue;
+                }
+                let adapter_pos = matches[0];
+                let Some(fresh) = fresh_by_adapter[adapter_pos].get(&selector.id).cloned() else {
                     continue;
                 };
                 let base = |status: CleanupStatus| CleanupItem {
@@ -219,8 +266,8 @@ impl CleanupService {
                     items[*index] = Some(base(CleanupStatus::Skipped { reason }));
                     continue;
                 }
-                match adapter.delete(&fresh).await {
-                    Ok(()) => awaiting_verification.push((*index, fresh)),
+                match agent_adapters[adapter_pos].delete(&fresh).await {
+                    Ok(()) => awaiting_verification[adapter_pos].push((*index, fresh)),
                     Err(DeleteError::Unsupported(reason)) => {
                         items[*index] = Some(base(CleanupStatus::Skipped {
                             reason: format!("deletion is not supported by this version: {reason}"),
@@ -232,51 +279,53 @@ impl CleanupService {
                 }
             }
 
-            if awaiting_verification.is_empty() {
-                continue;
-            }
-
-            // Re-list through the official interface and verify each deleted id is absent.
-            match adapter.list().await {
-                Ok(after) => {
-                    let remaining: HashSet<String> = after
-                        .sessions
-                        .into_iter()
-                        .map(|session| session.id)
-                        .collect();
-                    for (index, session) in awaiting_verification {
-                        let status = if remaining.contains(&session.id) {
-                            CleanupStatus::Failed {
-                                reason: "the delete call succeeded, but the session is still present after re-listing"
-                                    .to_string(),
-                            }
-                        } else {
-                            CleanupStatus::VerifiedDeleted
-                        };
-                        items[index] = Some(CleanupItem {
-                            key: session.key(),
-                            agent,
-                            summary: session.summary.clone(),
-                            profile: session.profile.clone(),
-                            project: session.project.clone(),
-                            status,
-                        });
-                    }
+            // Re-list each affected profile adapter through the official interface and verify
+            // each deleted id is absent from that same profile.
+            for (adapter_pos, pending) in awaiting_verification.into_iter().enumerate() {
+                if pending.is_empty() {
+                    continue;
                 }
-                Err(error) => {
-                    for (index, session) in awaiting_verification {
-                        items[index] = Some(CleanupItem {
-                            key: session.key(),
-                            agent,
-                            summary: session.summary.clone(),
-                            profile: session.profile.clone(),
-                            project: session.project.clone(),
-                            status: CleanupStatus::Failed {
-                                reason: format!(
-                                    "the delete call succeeded, but verification re-listing failed: {error}"
-                                ),
-                            },
-                        });
+                match agent_adapters[adapter_pos].list().await {
+                    Ok(after) => {
+                        let remaining: HashSet<String> = after
+                            .sessions
+                            .into_iter()
+                            .map(|session| session.id)
+                            .collect();
+                        for (index, session) in pending {
+                            let status = if remaining.contains(&session.id) {
+                                CleanupStatus::Failed {
+                                    reason: "the delete call succeeded, but the session is still present after re-listing"
+                                        .to_string(),
+                                }
+                            } else {
+                                CleanupStatus::VerifiedDeleted
+                            };
+                            items[index] = Some(CleanupItem {
+                                key: session.key(),
+                                agent,
+                                summary: session.summary.clone(),
+                                profile: session.profile.clone(),
+                                project: session.project.clone(),
+                                status,
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        for (index, session) in pending {
+                            items[index] = Some(CleanupItem {
+                                key: session.key(),
+                                agent,
+                                summary: session.summary.clone(),
+                                profile: session.profile.clone(),
+                                project: session.project.clone(),
+                                status: CleanupStatus::Failed {
+                                    reason: format!(
+                                        "the delete call succeeded, but verification re-listing failed: {error}"
+                                    ),
+                                },
+                            });
+                        }
                     }
                 }
             }

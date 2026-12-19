@@ -498,6 +498,10 @@ mod tests {
     fn mock_ctx(helper: PathBuf, config_dir: PathBuf) -> AppContext {
         AppContext {
             codex_home: config_dir.clone(),
+            codex_profiles: vec![crate::context::CodexProfile {
+                label: "default".into(),
+                home: config_dir.clone(),
+            }],
             codex_bin: "codex".into(),
             opencode_bin: "opencode".into(),
             opencode_dir: config_dir.clone(),

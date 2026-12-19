@@ -489,3 +489,100 @@ async fn cleanup_with_no_selectors_and_initial_list_failures() {
     }
     assert!(state.lock().unwrap().delete_calls.is_empty());
 }
+
+#[tokio::test]
+async fn multi_profile_codex_adapters_preview_and_route_deletes_per_profile() {
+    let mut default_session = session(
+        AgentKind::Codex,
+        "t-default",
+        Activity::Idle,
+        "Default Codex",
+    );
+    default_session.profile = "default".to_string();
+    let mut router_session = session(
+        AgentKind::Codex,
+        "t-router",
+        Activity::Idle,
+        "DeepSeek Codex",
+    );
+    router_session.profile = "codex-openrouter".to_string();
+    let (default_adapter, default_state) =
+        MockAdapter::new(AgentKind::Codex, vec![default_session]);
+    let (router_adapter, router_state) = MockAdapter::new(AgentKind::Codex, vec![router_session]);
+    let svc = service(vec![default_adapter, router_adapter]);
+
+    let preview = svc.preview().await;
+    assert_eq!(preview.sessions.len(), 2, "both Codex profiles must appear");
+    assert!(preview
+        .sessions
+        .iter()
+        .any(|s| s.id == "t-default" && s.profile == "default"));
+    assert!(preview
+        .sessions
+        .iter()
+        .any(|s| s.id == "t-router" && s.profile == "codex-openrouter"));
+    assert_eq!(
+        preview
+            .adapters
+            .iter()
+            .filter(|a| a.agent == AgentKind::Codex)
+            .count(),
+        2,
+        "each Codex profile has its own adapter summary"
+    );
+
+    let default_lists_before = default_state.lock().unwrap().list_calls;
+    let router_lists_before = router_state.lock().unwrap().list_calls;
+    let report = svc
+        .cleanup(&[
+            SessionKey::parse("codex:t-default").unwrap(),
+            SessionKey::parse("codex:t-router").unwrap(),
+        ])
+        .await;
+    assert_eq!(report.verified, 2);
+    assert_eq!(report.skipped, 0);
+    assert_eq!(report.failed, 0);
+    assert_eq!(
+        default_state.lock().unwrap().delete_calls,
+        vec!["t-default".to_string()]
+    );
+    assert_eq!(
+        router_state.lock().unwrap().delete_calls,
+        vec!["t-router".to_string()]
+    );
+    assert_eq!(
+        default_state.lock().unwrap().list_calls,
+        default_lists_before + 2,
+        "one refresh before delete and one verification re-list"
+    );
+    assert_eq!(
+        router_state.lock().unwrap().list_calls,
+        router_lists_before + 2,
+        "one refresh before delete and one verification re-list"
+    );
+
+    // The same session id present in two profiles is ambiguous and must not delete either one.
+    let mut duplicate_a = session(AgentKind::Codex, "t-duplicate", Activity::Idle, "Profile A");
+    duplicate_a.profile = "default".to_string();
+    let mut duplicate_b = session(AgentKind::Codex, "t-duplicate", Activity::Idle, "Profile B");
+    duplicate_b.profile = "codex-openrouter".to_string();
+    let (adapter_a, state_a) = MockAdapter::new(AgentKind::Codex, vec![duplicate_a]);
+    let (adapter_b, state_b) = MockAdapter::new(AgentKind::Codex, vec![duplicate_b]);
+    let svc = service(vec![adapter_a, adapter_b]);
+    let report = svc
+        .cleanup(&[SessionKey::parse("codex:t-duplicate").unwrap()])
+        .await;
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.verified, 0);
+    match &report.items[0].status {
+        CleanupStatus::Failed { reason } => {
+            assert!(
+                reason.contains("more than one selected profile"),
+                "{reason}"
+            )
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(state_a.lock().unwrap().delete_calls.is_empty());
+    assert!(state_b.lock().unwrap().delete_calls.is_empty());
+}

@@ -1160,6 +1160,10 @@ async fn open_in_opencode_compacts_context_imports_verified_session_and_opens_te
     let codex_repo = fixture.codex_repo.clone();
     let ctx = cleanmyagent::context::AppContext {
         codex_home: fixture.codex_home.clone(),
+        codex_profiles: vec![cleanmyagent::context::CodexProfile {
+            label: "default".to_string(),
+            home: fixture.codex_home.clone(),
+        }],
         codex_bin: fixture.codex_wrapper.to_string_lossy().to_string(),
         opencode_bin: fixture.opencode_wrapper.to_string_lossy().to_string(),
         opencode_dir: fixture.opencode_repo.clone(),
@@ -1325,6 +1329,10 @@ async fn open_in_opencode_compacts_context_imports_verified_session_and_opens_te
     );
     let v1_ctx = cleanmyagent::context::AppContext {
         codex_home: v1_fixture.codex_home.clone(),
+        codex_profiles: vec![cleanmyagent::context::CodexProfile {
+            label: "default".to_string(),
+            home: v1_fixture.codex_home.clone(),
+        }],
         codex_bin: v1_fixture.codex_wrapper.to_string_lossy().to_string(),
         opencode_bin: v1_fixture.opencode_wrapper.to_string_lossy().to_string(),
         opencode_dir: v1_fixture.opencode_repo.clone(),

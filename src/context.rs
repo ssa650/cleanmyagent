@@ -9,9 +9,17 @@ pub struct AppOverrides {
     pub claude_home: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodexProfile {
+    pub label: String,
+    pub home: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 pub struct AppContext {
     pub codex_home: PathBuf,
+    /// Selected Codex profile plus auto-discovered sibling profiles (for example ~/.codex-openrouter).
+    pub codex_profiles: Vec<CodexProfile>,
     pub codex_bin: String,
     pub opencode_bin: String,
     pub opencode_dir: PathBuf,
@@ -156,15 +164,99 @@ fn resolve_claude_helper() -> Option<PathBuf> {
     None
 }
 
+fn looks_like_codex_home(path: &Path) -> bool {
+    if path.join("config.toml").is_file()
+        || path.join("sessions").is_dir()
+        || path.join("history.jsonl").is_file()
+        || path.join(".codex-global-state.json").is_file()
+    {
+        return true;
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("state_")
+                || name.starts_with("logs_")
+                || name == "session_index.jsonl"
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns the Codex profiles to read. An explicit CODEX_HOME/--codex-home selects exactly one
+/// profile. Otherwise the default ~/.codex plus valid sibling profile directories named
+/// ~/.codex-* (for example ~/.codex-openrouter for a DeepSeek/OpenRouter setup) are discovered,
+/// each kept distinct with its own label and home directory.
+pub fn discover_codex_profiles(home: &Path, explicit: Option<PathBuf>) -> Vec<CodexProfile> {
+    if let Some(explicit_home) = explicit {
+        let resolved = normalize_path(&explicit_home);
+        let label = codex_profile_label(&resolved);
+        return vec![CodexProfile {
+            label,
+            home: resolved,
+        }];
+    }
+    let default_home = normalize_path(&home.join(".codex"));
+    let mut homes: Vec<PathBuf> = vec![default_home.clone()];
+    let mut extras: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(home) {
+        for entry in entries.flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with(".codex-") {
+                continue;
+            }
+            let path = entry.path();
+            if !looks_like_codex_home(&path) {
+                continue;
+            }
+            let resolved = normalize_path(&path);
+            if resolved != default_home && !homes.contains(&resolved) && !extras.contains(&resolved)
+            {
+                extras.push(resolved);
+            }
+        }
+    }
+    extras.sort();
+    homes.extend(extras);
+    let mut seen_labels = std::collections::HashSet::new();
+    let mut profiles = Vec::new();
+    for home in homes {
+        let label = codex_profile_label(&home);
+        if !seen_labels.insert(label.clone()) {
+            continue;
+        }
+        profiles.push(CodexProfile { label, home });
+    }
+    profiles
+}
+
 impl AppContext {
     pub fn detect(overrides: &AppOverrides) -> Self {
         // Explicit flag > CODEX_HOME (the profile selector) > our test override > default.
-        let codex_home = overrides
+        // With no explicit selection, also discover sibling ~/.codex-* profile homes.
+        let explicit_codex_home = overrides
             .codex_home
             .clone()
             .or_else(|| env_nonempty("CODEX_HOME").map(|v| expand_tilde(&v)))
-            .or_else(|| env_nonempty("CLEANMYAGENT_CODEX_HOME").map(|v| expand_tilde(&v)))
-            .unwrap_or_else(|| home_dir().join(".codex"));
+            .or_else(|| env_nonempty("CLEANMYAGENT_CODEX_HOME").map(|v| expand_tilde(&v)));
+        let codex_profiles = discover_codex_profiles(&home_dir(), explicit_codex_home);
+        let primary_codex = codex_profiles
+            .first()
+            .cloned()
+            .unwrap_or_else(|| CodexProfile {
+                label: "default".to_string(),
+                home: normalize_path(&home_dir().join(".codex")),
+            });
+        let codex_home = primary_codex.home.clone();
         let claude_config_dir = overrides
             .claude_home
             .clone()
@@ -177,7 +269,7 @@ impl AppContext {
             .or_else(|| env_nonempty("CLEANMYAGENT_OPENCODE_DIR").map(|v| expand_tilde(&v)))
             .or_else(|| env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
-        let codex_profile = codex_profile_label(&codex_home);
+        let codex_profile = primary_codex.label.clone();
         let claude_profile = claude_profile_label(&claude_config_dir);
         let opencode_profile =
             env_nonempty("CLEANMYAGENT_OPENCODE_PROFILE").unwrap_or_else(|| "opencode".to_string());
@@ -185,6 +277,7 @@ impl AppContext {
             codex_bin: env_nonempty("CLEANMYAGENT_CODEX_BIN")
                 .unwrap_or_else(|| "codex".to_string()),
             codex_home: normalize_path(&codex_home),
+            codex_profiles,
             opencode_bin: env_nonempty("CLEANMYAGENT_OPENCODE_BIN")
                 .unwrap_or_else(|| "opencode".to_string()),
             opencode_dir: normalize_path(&opencode_dir),
@@ -199,6 +292,17 @@ impl AppContext {
             codex_profile,
             claude_profile,
             opencode_profile,
+        }
+    }
+
+    pub fn all_codex_profiles(&self) -> Vec<CodexProfile> {
+        if self.codex_profiles.is_empty() {
+            vec![CodexProfile {
+                label: self.codex_profile.clone(),
+                home: self.codex_home.clone(),
+            }]
+        } else {
+            self.codex_profiles.clone()
         }
     }
 
@@ -230,5 +334,48 @@ impl AppContext {
             self.claude_config_dir.display(),
             self.claude_profile
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_codex_sibling_profiles_and_respects_explicit_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(home.join(".codex-openrouter")).unwrap();
+        std::fs::write(
+            home.join(".codex-openrouter/config.toml"),
+            "model = \"x\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.join(".codex-deepseek")).unwrap();
+        std::fs::write(home.join(".codex-deepseek/history.jsonl"), "{}\n").unwrap();
+        std::fs::create_dir_all(home.join(".codex-not-a-profile")).unwrap();
+        std::fs::create_dir_all(home.join(".codex-empty")).unwrap();
+        std::fs::create_dir_all(home.join("not-codex")).unwrap();
+
+        let profiles = discover_codex_profiles(home, None);
+        let labels: Vec<&str> = profiles.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["default", "codex-deepseek", "codex-openrouter"]
+        );
+        assert_eq!(profiles[0].home, normalize_path(&home.join(".codex")));
+        assert_eq!(
+            profiles[2].home,
+            normalize_path(&home.join(".codex-openrouter"))
+        );
+
+        let explicit = discover_codex_profiles(home, Some(home.join(".codex-openrouter")));
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].label, "codex-openrouter");
+        assert_eq!(
+            explicit[0].home,
+            normalize_path(&home.join(".codex-openrouter"))
+        );
     }
 }

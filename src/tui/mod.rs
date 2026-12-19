@@ -3528,6 +3528,10 @@ mod tests {
     fn test_app(width: u16) -> App {
         let ctx = AppContext {
             codex_home: "/tmp/cma-test-codex".into(),
+            codex_profiles: vec![crate::context::CodexProfile {
+                label: "default".into(),
+                home: "/tmp/cma-test-codex".into(),
+            }],
             codex_bin: "codex".into(),
             opencode_bin: "opencode".into(),
             opencode_dir: "/tmp/cma-test-project".into(),

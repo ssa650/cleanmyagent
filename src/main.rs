@@ -39,7 +39,8 @@ USAGE
   cma --version | -V
 
 GLOBAL OPTIONS
-  --codex-home <DIR>      Select the Codex profile/store (default: $CODEX_HOME or ~/.codex)
+  --codex-home <DIR>      Select one Codex profile/store (default: $CODEX_HOME or ~/.codex;
+                          when unset, sibling ~/.codex-* profiles are discovered and listed separately)
   --opencode-dir <DIR>    Project directory for `opencode session list` (default: current directory)
   --opencode-server <URL> Use a selected existing OpenCode server instead of the default server
   --claude-home <DIR>     Claude config directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
@@ -247,6 +248,28 @@ fn assign_positional(parsed: &mut ParsedArgs, value: &str) -> Result<(), String>
     Ok(())
 }
 
+fn codex_profiles_json(ctx: &AppContext) -> serde_json::Value {
+    serde_json::Value::Array(
+        ctx.all_codex_profiles()
+            .into_iter()
+            .map(|profile| {
+                serde_json::json!({
+                    "profile": profile.label,
+                    "codex_home": profile.home,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn codex_profiles_text(ctx: &AppContext) -> String {
+    ctx.all_codex_profiles()
+        .into_iter()
+        .map(|profile| format!("{} (CODEX_HOME={})", profile.label, profile.home.display()))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 async fn print_preview(
     report: &PreviewReport,
     ctx: &AppContext,
@@ -278,6 +301,7 @@ async fn print_preview(
         let mut value = serde_json::to_value(&report).map_err(|error| error.to_string())?;
         value["mode"] = serde_json::Value::String(mode.to_string());
         value["preview_only"] = serde_json::Value::Bool(true);
+        value["codex_profiles"] = codex_profiles_json(ctx);
         if !missing.is_empty() {
             value["missing_selectors"] =
                 serde_json::to_value(&missing).map_err(|error| error.to_string())?;
@@ -290,7 +314,10 @@ async fn print_preview(
     }
 
     println!("CleanMyAgent preview — read-only, nothing is deleted by this command");
-    println!("Codex profile: {} · CODEX_HOME={} · interface: codex app-server thread/list (archived included)", ctx.codex_profile, ctx.codex_home.display());
+    println!(
+        "Codex profiles: {} · interface: codex app-server thread/list (archived included)",
+        codex_profiles_text(ctx)
+    );
     println!(
         "OpenCode project: {} · interface: opencode session list --format json",
         ctx.opencode_dir.display()
@@ -428,6 +455,7 @@ fn print_cleanup_report(
         value["relisted_after_deletion"] = serde_json::Value::Bool(true);
         value["codex_profile"] = serde_json::Value::String(ctx.codex_profile.clone());
         value["codex_home"] = serde_json::Value::String(ctx.codex_home.display().to_string());
+        value["codex_profiles"] = codex_profiles_json(ctx);
         value["claude_profile"] = serde_json::Value::String(ctx.claude_profile.clone());
         value["opencode_project"] =
             serde_json::Value::String(ctx.opencode_dir.display().to_string());
@@ -439,9 +467,8 @@ fn print_cleanup_report(
     }
     println!("CleanMyAgent cleanup report");
     println!(
-        "Codex profile: {} (CODEX_HOME={}) · OpenCode project: {}",
-        ctx.codex_profile,
-        ctx.codex_home.display(),
+        "Codex profiles: {} · OpenCode project: {}",
+        codex_profiles_text(ctx),
         ctx.opencode_dir.display()
     );
     println!(
@@ -538,6 +565,7 @@ async fn run_doctor(ctx: &AppContext, json: bool) -> Result<i32, String> {
             },
             "profiles": {
                 "codex": ctx.codex_profile,
+                "codex_profiles": codex_profiles_json(ctx),
                 "claude": ctx.claude_profile,
                 "opencode": ctx.opencode_profile,
             },
@@ -566,11 +594,14 @@ async fn run_doctor(ctx: &AppContext, json: bool) -> Result<i32, String> {
     println!("CleanMyAgent {} doctor", env!("CARGO_PKG_VERSION"));
     println!();
     println!("Profiles and official interfaces:");
-    println!(
-        "  Codex       profile {} · CODEX_HOME={}",
-        ctx.codex_profile,
-        ctx.codex_home.display()
-    );
+    println!("  Codex");
+    for profile in ctx.all_codex_profiles() {
+        println!(
+            "              profile {} · CODEX_HOME={}",
+            profile.label,
+            profile.home.display()
+        );
+    }
     println!("              {}", ctx.codex_source());
     println!(
         "  OpenCode    profile {} · project {}",
