@@ -1,0 +1,39 @@
+[package]
+name = "cleanmyagent"
+version = "0.2.0"
+edition = "2021"
+description = "Preview and clean up local AI coding conversations through official agent interfaces"
+license = "MIT"
+
+[lib]
+name = "cleanmyagent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cma"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ratatui = "0.29"
+base64 = "0.22"
+hmac = "0.12"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rmcp = { version = "3.16", features = ["transport-io"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "net"] }
+unicode-width = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"

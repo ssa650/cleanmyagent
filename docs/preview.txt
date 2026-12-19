@@ -1,0 +1,36 @@
+ ◆ CleanMyAgent  PREVIEW                                                                                    No model connected  ·  /connect
+
+ ╭──────────────────────────╮ ╭────────────────────────────────────────────────────────────────────╮ ╭────────────────────────────────────╮
+ │ PREVIEW                  │ │ Sessions  9                                        Sort: Newest ▾  │ │ DETAILS                   OpenCode │
+ │ 9 sessions               │ │ ── YESTERDAY ───────────────────────────────────────────────────── │ │                                    │
+ │ nothing deleted yet      │ │ ▌ OPENCODE Add streaming support to the API               size n/a │ │ Add streaming support to the API   │
+ │                          │ │   ID ses_e2e_running                                      running  │ │                                    │
+ │ AGENTS                   │ │   opencode · /Users/demo/near                               6h ago │ │ SESSION ID                         │
+ │ ▸ All sessions         9 │ │ ── DEC 17 ──────────────────────────────────────────────────────── │ │ ses_e2e_running                    │
+ │   ● Codex              3 │ │   OPENCODE Fix flaky checkout tests                       size n/a │ │                                    │
+ │   ● OpenCode           4 │ │   ID ses_e2e_idle                                            idle  │ │ PROFILE     opencode               │
+ │   ● Claude             2 │ │   opencode · /Users/demo/near                               1d ago │ │ PROJECT     /Users/demo/near       │
+ │                          │ │    CODEX   Investigate running deployment                 size n/a │ │ AGE         6h ago · updated       │
+ │                          │ │   ID 22222222-2222-4222-8222-222222222222                 running  │ │             2026-12-18 17:26       │
+ │                          │ │   codex-empty · /Users/demo/deploy                          1d ago │ │ SIZE        size n/a               │
+ │                          │ │ ── DEC 16 ──────────────────────────────────────────────────────── │ │ ACTIVITY    running — opencode api │
+ │                          │ │    CLAUDE  Build an invoice dashboard with filters         51.9 MB │ │             session.active reports │
+ │                          │ │   ID aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa                    idle  │ │ DELETION    local agent data       │
+ │                          │ │   claude-home · /Users/demo/studio/website                  2d ago │ │                                    │
+ │                          │ │    CODEX   Fix authentication redirect loop                   42 B │ │ WILL BE SKIPPED                    │
+ │                          │ │   ID 11111111-1111-4111-8111-111111111111                    idle  │ │ session is currently running       │
+ │                          │ │   codex-empty · /Users/demo/auth                            2d ago │ │                                    │
+ │                          │ │ ── DEC 15 ──────────────────────────────────────────────────────── │ │ ⚠ Deleting this session also       │
+ │                          │ │   OPENCODE Prototype billing dashboard                    size n/a │ │   removes its child sessions.      │
+ │                          │ │   ID ses_e2e_old                                             idle  │ │                                    │
+ │                          │ │   opencode · /Users/demo/near                               3d ago │ │ i summarize with AI                │
+ │                          │ │ ── DEC 14 ──────────────────────────────────────────────────────── │ │ Use /connect to add a model        │
+ │                          │ │   OPENCODE Legacy session on old OpenCode                 size n/a │ │                                    │
+ │                          │ │   ID ses_e2e_unsupported                                     idle  │ │                                    │
+ │                          │ │   opencode · /Users/demo/near                               4d ago │ │                                    │
+ │ MODEL                    │ │ ── DEC 13 ──────────────────────────────────────────────────────── │ │                                    │
+ │ No model connected       │ │ ╭────────────────────────────────────────────────────────────────╮ │ │                                    │
+ │ /connect to add one      │ │ │ ❯ Search or type /connect                                      │ │ │                                    │
+ │ → enter sidebar          │ │ ╰────────────────────────────────────────────────────────────────╯ │ │                                    │
+ ╰──────────────────────────╯ ╰────────────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────╯
+ ↑↓ navigate   · space select   · i AI summary   · d delete   · → sidebar   · / commands & search   · ? help   · q quit
