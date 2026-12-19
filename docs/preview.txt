@@ -31,6 +31,6 @@
  │ MODEL                    │ │ ── DEC 13 ──────────────────────────────────────────────────────── │ │                                    │
  │ No model connected       │ │ ╭────────────────────────────────────────────────────────────────╮ │ │                                    │
  │ /connect to add one      │ │ │ ❯ Search or type /connect                                      │ │ │                                    │
- │ → enter sidebar          │ │ ╰────────────────────────────────────────────────────────────────╯ │ │                                    │
+ │ ← enter sidebar          │ │ ╰────────────────────────────────────────────────────────────────╯ │ │                                    │
  ╰──────────────────────────╯ ╰────────────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────╯
- ↑↓ navigate   · space select   · i AI summary   · d delete   · → sidebar   · / commands & search   · ? help   · q quit
+ ↑↓ navigate   · space select   · i AI summary   · d delete   · ← sidebar   · / commands & search   · ? help   · q quit

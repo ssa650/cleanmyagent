@@ -383,8 +383,8 @@ impl App {
             spans.extend([
                 fg("↑↓", PRIMARY),
                 fg(" filter  ·  ", TEXT_FAINT),
-                fg("←", PRIMARY),
-                fg(" sessions  ·  ", TEXT_FAINT),
+                fg("→", PRIMARY),
+                fg(" main view  ·  ", TEXT_FAINT),
                 fg("enter", PRIMARY),
                 fg(" sessions  ·  ", TEXT_FAINT),
                 fg("/", PRIMARY),
@@ -404,7 +404,7 @@ impl App {
                     ("d", " delete  "),
                 ];
                 if arrow {
-                    hints.push(("→", " sidebar  "));
+                    hints.push(("←", " sidebar  "));
                 }
                 hints.extend([
                     ("/", " commands & search  "),
@@ -420,7 +420,7 @@ impl App {
                     ("d", " delete  "),
                 ];
                 if arrow && width >= 100 {
-                    hints.push(("→", " sidebar  "));
+                    hints.push(("←", " sidebar  "));
                 }
                 hints.extend([("/", " commands  "), ("?", " help  "), ("q", " quit")]);
                 hints
@@ -665,9 +665,9 @@ impl App {
         }
         if roomy {
             let hint = if sidebar_focused {
-                "↑↓ filter · ← sessions"
+                "↑↓ filter · → main view"
             } else {
-                "→ enter sidebar"
+                "← enter sidebar"
             };
             bottom.push(plain_padded(
                 hint.to_string(),
@@ -1544,8 +1544,8 @@ impl App {
             ("NAVIGATION", "", true),
             ("PREVIEW", "Read-only by default. No deletion happens until you confirm.", false),
             ("↑/↓ · j/k", "Move between sessions (or filters in the sidebar)", false),
-            ("→", "Enter the sidebar; expands it if collapsed. Mouse: click Sort dropdown / sidebar", false),
-            ("←", "Return from the sidebar to the sessions page", false),
+            ("←", "Select/enter the sidebar; expands it if collapsed. Mouse: click Sort dropdown / sidebar", false),
+            ("→", "Select the main sessions view (return from the sidebar)", false),
             ("g / G", "Jump to top / bottom", false),
             ("enter", "Toggle details (sessions) or return from the sidebar", false),
             ("1–4 · tab", "Filter All / Codex / OpenCode / Claude Code", false),

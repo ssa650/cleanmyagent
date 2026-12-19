@@ -238,8 +238,8 @@ Run `cma` in a terminal. The TUI is a Rust/ratatui rendering of the same preview
 | `↑/↓` or `j/k` | Move between sessions |
 | `g` / `G` | First / last |
 | `PgUp` / `PgDn` | Page |
-| `→` | Enter the sidebar (expands it if collapsed). The sidebar needs at least 92 terminal columns. |
-| `←` | Return from the sidebar to the sessions page |
+| `←` | Select/enter the sidebar (expands it if collapsed). The sidebar needs at least 92 terminal columns. |
+| `→` | Select the main sessions view (return from the sidebar) |
 | `↑/↓` or `j/k` in sidebar | Move between All / Codex / OpenCode / Claude Code filters; the filter applies live |
 | `Enter` / `Space` / `Esc` in sidebar | Return to the sessions page |
 | Mouse: click `Sort: <mode> ▾` | Open the sort dropdown, then click **Newest**, **Oldest**, **Largest**, or **Smallest** |
@@ -247,7 +247,7 @@ Run `cma` in a terminal. The TUI is a Rust/ratatui rendering of the same preview
 | Mouse: click the search/prompt bar | Focus the text bar; an applied search is loaded into the prompt for editing |
 | Mouse: click sidebar filter row | Switch focus to the sidebar and apply that filter |
 | Mouse: click the connection chip in the top bar, or the `MODEL` block in the sidebar | Open the connection manager |
-| Mouse: click the sidebar footer hint (`→ enter sidebar` / `↑↓ filter · ← sessions`) | Enter the sidebar, or return to sessions when the sidebar is focused |
+| Mouse: click the sidebar footer hint (`← enter sidebar` / `↑↓ filter · → main view`) | Enter the sidebar, or return to sessions when the sidebar is focused |
 | Mouse wheel | Move through sessions, or through sidebar filters when the sidebar is focused; scroll dialogs and model lists |
 | Mouse in dialogs | Click provider/connection rows, API-key choices, model rows, and **Back** / **Continue** / **Use model** / **Retry** / **Cancel** / **Delete** / **Generate summary** buttons |
 | `Enter` (sessions) | Toggle details panel on narrow terminals |

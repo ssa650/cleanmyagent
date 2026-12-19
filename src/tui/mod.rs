@@ -765,7 +765,7 @@ impl App {
         if notify {
             if was_visible {
                 self.toast(
-                    "Sidebar collapsed · press → or run /sidebar to reopen",
+                    "Sidebar collapsed · press ← or run /sidebar to reopen",
                     ToastTone::Info,
                 );
             } else {
@@ -1762,7 +1762,7 @@ impl App {
         if self.focus == FocusArea::Sidebar {
             let alt = key.modifiers.contains(KeyModifiers::ALT);
             match key.code {
-                KeyCode::Left | KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => {
+                KeyCode::Right | KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => {
                     self.focus = FocusArea::Sessions;
                 }
                 KeyCode::Up | KeyCode::Char('k') if !ctrl && !alt => {
@@ -1779,7 +1779,7 @@ impl App {
                     self.focus = FocusArea::Sidebar;
                     self.set_filter(Filter::ORDER[Filter::ORDER.len() - 1]);
                 }
-                KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {}
+                KeyCode::Left | KeyCode::Tab | KeyCode::BackTab => {}
                 KeyCode::Char('/') => {
                     self.prompt_active = true;
                     self.prompt_value = "/".to_string();
@@ -1818,8 +1818,12 @@ impl App {
                 self.active = self.filtered_indices().len().saturating_sub(1);
                 self.ensure_visible();
             }
-            KeyCode::Right => {
+            KeyCode::Left => {
                 self.enter_sidebar();
+            }
+            KeyCode::Right => {
+                self.focus = FocusArea::Sessions;
+                self.sync_sidebar_index();
             }
             KeyCode::Char('/') => {
                 self.prompt_active = true;
@@ -3543,9 +3547,9 @@ mod tests {
     #[test]
     fn sidebar_arrow_and_command_focus_and_collapse_behavior() {
         let mut app = test_app(140);
-        // Right arrow enters the sidebar and syncs its filter cursor.
+        // Left arrow selects/enters the sidebar and syncs its filter cursor.
         app.set_filter(Filter::Agent(AgentKind::Codex));
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         assert_eq!(app.focus, FocusArea::Sidebar);
         assert_eq!(app.sidebar_index, 1);
         assert!(!app.sidebar_collapsed);
@@ -3556,13 +3560,23 @@ mod tests {
         assert_eq!(app.filter, Filter::Agent(AgentKind::OpenCode));
         assert_eq!(app.sidebar_index, 2);
 
-        // Left arrow returns to the sessions page without collapsing the sidebar.
-        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        // Right arrow selects the main sessions view without collapsing the sidebar.
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(app.focus, FocusArea::Sessions);
         assert!(!app.sidebar_collapsed);
         assert!(app.sidebar_visible());
 
+        // Left/Right keep selecting their respective views; Right is a no-op on the main view.
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.focus, FocusArea::Sessions);
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.focus, FocusArea::Sidebar);
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.focus, FocusArea::Sidebar);
+
         // `/sidebar` (Toggle) enters from sessions, then collapses when already focused.
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.focus, FocusArea::Sessions);
         app.apply_sidebar_command(SidebarCommand::Toggle);
         assert_eq!(app.focus, FocusArea::Sidebar);
         assert!(app.sidebar_visible());
@@ -3571,8 +3585,8 @@ mod tests {
         assert!(app.sidebar_collapsed);
         assert!(!app.sidebar_visible());
 
-        // Right arrow re-expands a collapsed sidebar and enters it.
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        // Left arrow re-expands a collapsed sidebar and enters it.
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         assert_eq!(app.focus, FocusArea::Sidebar);
         assert!(!app.sidebar_collapsed);
 
@@ -3584,16 +3598,25 @@ mod tests {
         assert_eq!(app.focus, FocusArea::Sidebar);
         assert!(!app.sidebar_collapsed);
 
-        // Enter and Escape both return from the sidebar to sessions.
+        // Right, Enter, Space and Escape return from the sidebar to sessions.
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(app.focus, FocusArea::Sessions);
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.focus, FocusArea::Sessions);
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(app.focus, FocusArea::Sessions);
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(app.focus, FocusArea::Sessions);
         assert!(!app.sidebar_collapsed);
 
         // Narrow terminals cannot show the sidebar; entering reports it and stays on sessions.
         let mut narrow = test_app(80);
+        narrow.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(narrow.focus, FocusArea::Sessions);
+        assert!(narrow.toast.as_ref().unwrap().text.contains("92 columns"));
         narrow.apply_sidebar_command(SidebarCommand::Toggle);
         assert_eq!(narrow.focus, FocusArea::Sessions);
         assert!(narrow.toast.as_ref().unwrap().text.contains("92 columns"));

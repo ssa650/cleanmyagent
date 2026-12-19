@@ -87,7 +87,7 @@ TUI (default preview mode, nothing is deleted until you confirm)
   Mouse chats/sidebar     Click a session to select it (double-click details); click the search bar,
                           sidebar filters/model block, or dialog buttons/rows
   s or /sort [mode]       Cycle sort, or set newest / oldest / largest / smallest
-  → / ←                   Enter the sidebar / return to sessions (expands sidebar if collapsed)
+  ← / →                   Select the sidebar / select the main sessions view (← expands sidebar if collapsed)
   /sidebar [enter|collapse]
                           Enter/focus the sidebar, or collapse it (no argument toggles)
   Tab / → in prompt       Accept the ghost autocomplete suggestion for commands and arguments
