@@ -269,6 +269,7 @@ Run `cma` in a terminal. The TUI is a Rust/ratatui rendering of the same preview
 | Mouse in dialogs | Click provider/connection rows, API-key choices, model rows, and **Back** / **Continue** / **Use model** / **Retry** / **Cancel** / **Delete** / **Generate summary** buttons |
 | `Enter` (sessions) | Toggle details panel on narrow terminals |
 | `/` | Search live, or type a slash command. Ghost text shows the completion; `Tab` or `→` accepts it (for commands and their arguments, e.g. `/so` → `/sort`, `/sort l` → `/sort largest`). `Enter` also completes an unambiguous partial command/argument before running it. |
+| `/themes` | Open the searchable theme picker: type to filter, `↑/↓` to preview live, `Enter` or click a row to apply and save, `Esc` to cancel and restore the previous theme |
 | `1` `2` `3` `4` / `Tab` | Filter All / Codex / OpenCode / Claude Code |
 | `s` | Cycle sort newest / oldest / largest / smallest |
 | `Space` | Select and move down |
@@ -307,6 +308,19 @@ Requirements/notes:
 - The button shows `◌ Opening in OpenCode…` while in progress and is hidden during deletion/summarization. Errors appear as toasts; nothing is launched if the project directory is missing or the chat has no project.
 - Set `CLEANMYAGENT_OPEN_TERMINAL_BIN` to a wrapper executable in tests/automation to override the terminal opener (it receives the launcher script path as its only argument).
 
+### Themes
+
+Run `/themes` in the prompt to open a searchable theme picker. It includes all 35 built-in themes:
+
+`aura`, `ayu`, `carbonfox`, `catppuccin`, `catppuccin-frappe`, `catppuccin-macchiato`, `cobalt2`, `cursor`, `dracula`, `everforest`, `flexoki`, `github`, `gruvbox`, `kanagawa`, `lucent-orng`, `material`, `matrix`, `mercury`, `monokai`, `nightowl`, `nord`, `one-dark`, `opencode`, `opencode-classic`, `orng`, `osaka-jade`, `palenight`, `rosepine`, `solarized`, `synthwave84`, `system`, `tokyonight`, `vercel`, `vesper`, `zenburn`.
+
+- Type in the picker to filter themes (`cat frappe` → `catppuccin-frappe`); matching is case-insensitive and ignores `-`/`_` spacing differences.
+- `↑/↓` or mouse wheel moves through the filtered list and **live-previews** the highlighted theme across the whole UI.
+- `Enter` applies and saves the highlighted theme; clicking a theme row applies and saves it immediately.
+- `Esc` cancels, restoring the theme that was active before opening the picker.
+- `Backspace` edits the search; pasting text filters the list as well.
+- The default theme is `opencode`. The choice is saved to `$CLEANMYAGENT_HOME/theme.json` (or `~/.local/state/cleanmyagent/theme.json`) and restored on the next launch. `system` is a neutral dark terminal-like palette.
+
 ### Slash commands and `/connect`
 
 | Command | Action |
@@ -316,6 +330,7 @@ Requirements/notes:
 | `/sidebar enter` (aliases `open`, `show`, `expand`, `focus`) | Expand and focus the sidebar |
 | `/sidebar collapse` (aliases `close`, `hide`, `exit`) | Collapse the sidebar and return to the sessions page |
 | `/opencode` | Same as pressing `o` or clicking the **Open in OpenCode** footer button: compact the active chat's context, create a fresh OpenCode session in the chat's source project directory via official `opencode session import`, verify read-back, and open a new terminal with `opencode --session <fresh-id>` there |
+| `/themes` | Open the searchable UI theme picker (see Themes below) |
 | `/connect` | Connect a model provider, then pick a model |
 | `/model` | Same connection manager: switch active, remove with `x`, or add |
 | `/refresh` | Refresh the preview |
@@ -370,11 +385,11 @@ The Rust test suite uses only **mocked adapters / fake executables and disposabl
 - `tests/recall_mcp.rs` — synthetic Codex/Claude/OpenCode fixtures: full-items paging and chronological normalization, `itemsView:full` fallback to `thread/items/list`, legacy protocol without `itemsView`, repeated-cursor truncation, compaction markers, unsupported/missing methods, CODEX_HOME mismatch fail-closed, Claude pagination/compaction/tool/private-prompt exclusion/redaction/worktree scope, OpenCode V2 message API paging/compaction/redaction/symlink-escape filtering/V1 rejection, real Claude Agent SDK helper read on a synthetic disposable transcript, real MCP stdio protocol (`initialize` → `tools/list` → both `tools/call`s), scope/cursor/ref tamper and replay rejection, cross-profile shared-ID isolation, pagination, bounded excerpt windows, hostile transcript text marked untrusted, stale refs/cursors, and `recall setup` version detection/no-write verification.
 - `tests/transfer.rs` — all **six handoff directions** (`codex→claude`, `codex→opencode`, `claude→codex`, `claude→opencode`, `opencode→codex`, `opencode→claude`) with synthetic source fixtures: bounded redacted bundles, deterministic handoff fields, inspect/tamper/symlink/version/unredacted rejection, repo mismatch/worktree/dirty/uncommitted git warnings without branch or source changes, preview-never-launches and explicit `--yes` fresh-chat launch argument/prompt checks for all three target CLIs, OpenCode native import preview/apply with fresh-ID collision checks/remap/read-back/export verification, failed import, corrupted read-back, V1/missing-format-flag rejection, official Claude→Codex `/import` guidance, unsupported routes using portable handoff, and source/bundle immutability. Unit tests in `src/transfer.rs` cover ID-collision regeneration/remapping, all-colliding generator failure, and handoff truncation bounds.
 - `tests/real_clients.rs` (skipped if the corresponding real binary is unavailable) — disposable-profile registration and discovery: real `codex mcp add`/`list`/`get` + `codex app-server` `mcpServerStatus/list` returning both tools, with regular and DeepSeek `CODEX_HOME` configs kept separate; real Claude Code CLI `mcp add` + `mcp list` Connected health check; real OpenCode V2 `mcp add` (writes `mcp.servers.chat_history` with `type: "local"`) + disposable `opencode serve`/`mcp list` and connected MCP status; real Codex app-server reader initialize/list on an empty disposable `CODEX_HOME`.
-- Unit tests in `src/model.rs`, `src/main.rs`, `src/agents/opencode.rs`, `src/agents/claude.rs`, `src/redact.rs`, `src/recall.rs`, `src/transfer.rs`, and `src/tui/mod.rs` — formatting, selector parsing, CLI argument parsing, activity/probe logic, redaction/private-block stripping, token signing/tamper checks, key-file mode 0600, OpenCode version parsing, scope policy, sort/sidebar/autocomplete/mouse TUI behavior, the Open in OpenCode footer button/hotkey/command guards, and transfer helpers.
+- Unit tests in `src/model.rs`, `src/main.rs`, `src/agents/opencode.rs`, `src/agents/claude.rs`, `src/redact.rs`, `src/recall.rs`, `src/transfer.rs`, `src/tui/theme.rs`, and `src/tui/mod.rs` — formatting, selector parsing, CLI argument parsing, activity/probe logic, redaction/private-block stripping, token signing/tamper checks, key-file mode 0600, OpenCode version parsing, scope policy, sort/sidebar/autocomplete/mouse TUI behavior, the Open in OpenCode footer button/hotkey/command guards, all 35 theme palettes/search filters/theme preference loading-saving, and `/themes` picker keyboard/paste/mouse behavior.
 - `tests/transfer.rs` — additional Open in OpenCode coverage: compacts a Codex chat into the bounded handoff, imports a single verified OpenCode session in the source project directory, generates and executes the terminal launcher (`opencode --session <fresh-id>` with cwd = source project dir), leaves the source fixture/git state unchanged, and fails closed on V1.
 - `tests/multi_codex.rs` — synthetic `~/.codex` plus `~/.codex-openrouter` homes with a dispatcher mock: default preview lists sessions from both profiles labeled `default` and `codex-openrouter`, unrelated `~/.codex-*` directories are ignored, human/JSON preview and doctor include `codex_profiles`, default recall/MCP scope searches both profiles, and explicit `CODEX_HOME` / `--codex-home` selects only that profile. `tests/cleanup.rs` also covers multi-profile preview and per-profile delete routing plus refusal of ambiguous duplicate-id deletion.
 
-Total tests: 35 library unit tests + 2 main + 4 adapter + 6 cleanup + 7 recall/MCP + 5 transfer + 4 real-client + 1 multi-Codex = **64 tests**.
+Total tests: 38 library unit tests + 2 main + 4 adapter + 6 cleanup + 7 recall/MCP + 5 transfer + 4 real-client + 1 multi-Codex = **67 tests**.
 
 No real user chats, configs, or agent stores are listed, modified, or deleted by the test suite. All tests use mocked executables, synthetic fixtures, or brand-new disposable `HOME`/`CODEX_HOME`/`CLAUDE_CONFIG_DIR`/XDG directories. Real-client tests run against those disposable profiles only. Model-driven tool calls and the DeepSeek Codex model smoke test were **not** run because they spend tokens and require explicit approval; protocol-level tests and client registration/health checks do not call a model.
 

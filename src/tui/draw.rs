@@ -64,22 +64,22 @@ fn clip_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>>
     out
 }
 
-fn toast_color(tone: ToastTone) -> Color {
+fn toast_color(tone: ToastTone, theme: &ThemePalette) -> Color {
     match tone {
-        ToastTone::Info => PRIMARY,
-        ToastTone::Success => SUCCESS,
-        ToastTone::Warning => WARNING,
-        ToastTone::Error => ERROR,
+        ToastTone::Info => theme.primary,
+        ToastTone::Success => theme.success,
+        ToastTone::Warning => theme.warning,
+        ToastTone::Error => theme.error,
     }
 }
 
-fn ai_provider_color(provider: ai::AiProviderId) -> Color {
+fn ai_provider_color(provider: ai::AiProviderId, theme: &ThemePalette) -> Color {
     match provider {
-        ai::AiProviderId::OpenRouter => AI,
-        ai::AiProviderId::OpenAi => SUCCESS,
-        ai::AiProviderId::Anthropic => CLAUDE,
-        ai::AiProviderId::Codex => CODEX,
-        ai::AiProviderId::ClaudeCode => CLAUDE,
+        ai::AiProviderId::OpenRouter => theme.ai,
+        ai::AiProviderId::OpenAi => theme.success,
+        ai::AiProviderId::Anthropic => theme.claude,
+        ai::AiProviderId::Codex => theme.codex,
+        ai::AiProviderId::ClaudeCode => theme.claude,
     }
 }
 
@@ -91,11 +91,12 @@ fn button_row_hotspots(
     line_index: usize,
     labels: &[(ModalClick, &str)],
     gap: usize,
+    theme: &ThemePalette,
 ) -> Vec<(ModalClick, Rect)> {
     if labels.is_empty() {
         return Vec::new();
     }
-    let (_, inner, _) = cleared_block(area, modal_width, modal_height, border, None);
+    let (_, inner, _) = cleared_block(area, modal_width, modal_height, border, None, theme);
     let content_rows = inner.height.saturating_sub(1) as usize;
     if line_index >= content_rows || inner.width == 0 {
         return Vec::new();
@@ -133,6 +134,7 @@ fn cleared_block(
     height: u16,
     border: Color,
     title: Option<Line<'static>>,
+    theme: &ThemePalette,
 ) -> (Rect, Rect, Block<'static>) {
     let width = width.min(area.width.saturating_sub(2)).max(10);
     let height = height.min(area.height.saturating_sub(2)).max(4);
@@ -148,7 +150,7 @@ fn cleared_block(
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border))
-        .style(Style::default().bg(PANEL).fg(TEXT));
+        .style(Style::default().bg(theme.panel).fg(theme.text));
     if let Some(title) = title {
         block = block.title(title);
     }
@@ -177,21 +179,21 @@ impl App {
         self.opencode_button_rect.set(empty);
         self.modal_hotspots.borrow_mut().clear();
         frame.render_widget(
-            Block::default().style(Style::default().bg(BG).fg(TEXT)),
+            Block::default().style(Style::default().bg(self.theme.bg).fg(self.theme.text)),
             area,
         );
         if area.width < 72 || area.height < 20 {
             let lines = vec![
-                Line::from(strong("CleanMyAgent", PRIMARY)).alignment(Alignment::Center),
+                Line::from(strong("CleanMyAgent", self.theme.primary)).alignment(Alignment::Center),
                 Line::from(format!(
                     "Terminal is too small ({}×{})",
                     area.width, area.height
                 ))
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(TEXT_MUTED)),
+                .style(Style::default().fg(self.theme.text_muted)),
                 Line::from("Resize to at least 72×20 · q to quit")
                     .alignment(Alignment::Center)
-                    .style(Style::default().fg(TEXT_FAINT)),
+                    .style(Style::default().fg(self.theme.text_faint)),
             ];
             let rect = Rect {
                 x: area.x,
@@ -302,27 +304,27 @@ impl App {
         let left_used = display_width(&left);
         let mut spans = Vec::new();
         if left.starts_with("◆ CleanMyAgent") {
-            spans.push(strong("◆ CleanMyAgent", PRIMARY));
+            spans.push(strong("◆ CleanMyAgent", self.theme.primary));
             let rest = &left["◆ CleanMyAgent".len()..];
             if rest.contains("PREVIEW") {
                 let (preview_part, tail) = rest.split_once("PREVIEW").unwrap_or((rest, ""));
                 if !preview_part.is_empty() {
-                    spans.push(fg(preview_part.to_string(), TEXT_MUTED));
+                    spans.push(fg(preview_part.to_string(), self.theme.text_muted));
                 }
                 if rest.contains("PREVIEW") {
-                    spans.push(fg("PREVIEW", WARNING));
+                    spans.push(fg("PREVIEW", self.theme.warning));
                 }
                 if !tail.is_empty() {
-                    spans.push(fg(tail.to_string(), TEXT_FAINT));
+                    spans.push(fg(tail.to_string(), self.theme.text_faint));
                 }
             } else if !rest.is_empty() {
-                spans.push(fg(rest.to_string(), TEXT_FAINT));
+                spans.push(fg(rest.to_string(), self.theme.text_faint));
             }
         } else {
-            spans.push(fg(left, TEXT));
+            spans.push(fg(left, self.theme.text));
         }
         let pad = width.saturating_sub(left_used + display_width(&right));
-        let style = Style::default().fg(TEXT).bg(BG);
+        let style = Style::default().fg(self.theme.text).bg(self.theme.bg);
         spans.push(Span::styled(" ".repeat(pad), style));
         let right_width = display_width(&right) as u16;
         let right_x = area
@@ -341,9 +343,9 @@ impl App {
         spans.push(fg(
             right,
             if self.ai_config.active().is_some() {
-                PRIMARY
+                self.theme.primary
             } else {
-                TEXT_MUTED
+                self.theme.text_muted
             },
         ));
         let content_width = width;
@@ -361,61 +363,67 @@ impl App {
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let width = area.width.saturating_sub(2) as usize;
-        let style = Style::default().fg(TEXT_FAINT).bg(BG);
+        let style = Style::default().fg(self.theme.text_faint).bg(self.theme.bg);
         let mut spans: Vec<Span<'static>> = Vec::new();
         if self.deleting {
-            spans.push(fg("Working…", PRIMARY));
+            spans.push(fg("Working…", self.theme.primary));
             spans.push(fg(
                 "  calling the official deletion interface, then re-listing to verify",
-                TEXT_FAINT,
+                self.theme.text_faint,
             ));
         } else if let Some(generation) = &self.generation {
             let current = (generation.processed + 1).min(generation.total);
             spans.push(fg(
                 format!("✦ Summarizing {current}/{}", generation.total),
-                PRIMARY,
+                self.theme.primary,
             ));
             if generation.failed > 0 {
-                spans.push(fg(format!("  ·  {} failed", generation.failed), WARNING));
+                spans.push(fg(
+                    format!("  ·  {} failed", generation.failed),
+                    self.theme.warning,
+                ));
             }
             spans.push(fg(
                 "  ·  esc cancel (after current request)  ·  q quit",
-                TEXT_FAINT,
+                self.theme.text_faint,
             ));
         } else if self.prompt_active {
             spans.extend([
-                fg("enter", PRIMARY),
-                fg(" apply / run command  ", TEXT_FAINT),
-                fg("esc", PRIMARY),
-                fg(" clear  ", TEXT_FAINT),
-                fg("ctrl+u", PRIMARY),
-                fg(" clear input  ", TEXT_FAINT),
-                fg("↑↓", PRIMARY),
-                fg(" move", TEXT_FAINT),
+                fg("enter", self.theme.primary),
+                fg(" apply / run command  ", self.theme.text_faint),
+                fg("esc", self.theme.primary),
+                fg(" clear  ", self.theme.text_faint),
+                fg("ctrl+u", self.theme.primary),
+                fg(" clear input  ", self.theme.text_faint),
+                fg("↑↓", self.theme.primary),
+                fg(" move", self.theme.text_faint),
             ]);
         } else if self.sort_menu_open {
             spans.extend([
-                fg("↑↓", PRIMARY),
-                fg(" choose sort  ·  ", TEXT_FAINT),
-                fg("enter", PRIMARY),
-                fg(" apply  ·  ", TEXT_FAINT),
-                fg("esc", PRIMARY),
-                fg(" close  ·  click an option with the mouse", TEXT_FAINT),
+                fg("↑↓", self.theme.primary),
+                fg(" choose sort  ·  ", self.theme.text_faint),
+                fg("enter", self.theme.primary),
+                fg(" apply  ·  ", self.theme.text_faint),
+                fg("esc", self.theme.primary),
+                fg(
+                    " close  ·  click an option with the mouse",
+                    self.theme.text_faint,
+                ),
             ]);
         } else if self.focus == FocusArea::Sidebar {
             spans.extend([
-                fg("↑↓", PRIMARY),
-                fg(" filter  ·  ", TEXT_FAINT),
-                fg("→", PRIMARY),
-                fg(" main view  ·  ", TEXT_FAINT),
-                fg("enter", PRIMARY),
-                fg(" sessions  ·  ", TEXT_FAINT),
-                fg("/", PRIMARY),
-                fg(" commands  ·  ", TEXT_FAINT),
-                fg("?", PRIMARY),
-                fg(" help  ·  ", TEXT_FAINT),
-                fg("q", PRIMARY),
-                fg(" quit", TEXT_FAINT),
+                fg("↑↓", self.theme.primary),
+                fg(" filter  ·  ", self.theme.text_faint),
+                fg("→", self.theme.primary),
+                fg(" main view  ·  ", self.theme.text_faint),
+                fg("enter", self.theme.primary),
+                fg(" sessions  ·  ", self.theme.text_faint),
+                fg("/", self.theme.primary),
+                fg(" commands  ·  ", self.theme.text_faint),
+                fg("?", self.theme.primary),
+                fg(" help  ·  ", self.theme.text_faint),
+                fg("q", self.theme.primary),
+                fg(" quit", self.theme.text_faint),
             ]);
         } else {
             let arrow = self.sidebar_available();
@@ -460,14 +468,14 @@ impl App {
             };
             let selected = self.selected_count();
             if selected > 0 {
-                spans.push(fg(format!("✓ {selected} selected  "), SUCCESS));
+                spans.push(fg(format!("✓ {selected} selected  "), self.theme.success));
             }
             for (index, (key, label)) in hints.iter().enumerate() {
                 if index > 0 {
-                    spans.push(fg(" · ", TEXT_FAINT));
+                    spans.push(fg(" · ", self.theme.text_faint));
                 }
-                spans.push(fg(*key, PRIMARY));
-                spans.push(fg(*label, TEXT_FAINT));
+                spans.push(fg(*key, self.theme.primary));
+                spans.push(fg(*label, self.theme.text_faint));
             }
         }
         let show_button = self.active_session().is_some()
@@ -511,11 +519,13 @@ impl App {
                 left_rect,
             );
             let button_style = if self.opencode_open.is_some() {
-                Style::default().bg(ELEMENT).fg(PRIMARY)
+                Style::default()
+                    .bg(self.theme.element)
+                    .fg(self.theme.primary)
             } else {
                 Style::default()
-                    .bg(PRIMARY)
-                    .fg(BG)
+                    .bg(self.theme.primary)
+                    .fg(self.theme.bg)
                     .add_modifier(Modifier::BOLD)
             };
             frame.render_widget(
@@ -548,24 +558,30 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(if sidebar_focused { PRIMARY } else { BORDER }))
-            .style(Style::default().bg(PANEL).fg(TEXT));
+            .border_style(Style::default().fg(if sidebar_focused {
+                self.theme.primary
+            } else {
+                self.theme.border
+            }))
+            .style(Style::default().bg(self.theme.panel).fg(self.theme.text));
         let inner = padded_inner(block.inner(area));
         frame.render_widget(block, area);
         let width = inner.width as usize;
-        let style = Style::default().bg(PANEL).fg(TEXT);
+        let style = Style::default().bg(self.theme.panel).fg(self.theme.text);
         let mut lines: Vec<Line<'static>> = Vec::new();
         let roomy = inner.height >= 18;
         if roomy {
             lines.push(plain_padded(
                 "PREVIEW".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(TEXT_MUTED),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_muted),
             ));
             lines.push(padded_line(
                 vec![strong(
                     format!("{} sessions", self.report.sessions.len()),
-                    PRIMARY,
+                    self.theme.primary,
                 )],
                 width,
                 style,
@@ -577,11 +593,16 @@ impl App {
                     "nothing deleted yet".to_string()
                 },
                 width,
-                Style::default().bg(PANEL).fg(TEXT_FAINT),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_faint),
             ));
             if self.selected_count() > 0 {
                 lines.push(padded_line(
-                    vec![fg(format!("{} selected", self.selected_count()), SUCCESS)],
+                    vec![fg(
+                        format!("{} selected", self.selected_count()),
+                        self.theme.success,
+                    )],
                     width,
                     style,
                 ));
@@ -590,13 +611,15 @@ impl App {
             lines.push(plain_padded(
                 "AGENTS".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(TEXT_MUTED),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_muted),
             ));
         } else {
             lines.push(padded_line(
                 vec![strong(
                     format!("{} sessions", self.report.sessions.len()),
-                    PRIMARY,
+                    self.theme.primary,
                 )],
                 width,
                 style,
@@ -620,19 +643,19 @@ impl App {
             (
                 Filter::Agent(AgentKind::Codex),
                 "Codex",
-                Some(CODEX),
+                Some(self.theme.codex),
                 count_for(AgentKind::Codex),
             ),
             (
                 Filter::Agent(AgentKind::OpenCode),
                 "OpenCode",
-                Some(OPENCODE),
+                Some(self.theme.opencode),
                 count_for(AgentKind::OpenCode),
             ),
             (
                 Filter::Agent(AgentKind::ClaudeCode),
                 "Claude",
-                Some(CLAUDE),
+                Some(self.theme.claude),
                 count_for(AgentKind::ClaudeCode),
             ),
         ];
@@ -640,9 +663,9 @@ impl App {
             let active = self.filter == filter;
             let focused_active = active && sidebar_focused;
             let line_style = if focused_active {
-                Style::default().bg(PRIMARY).fg(BG)
+                Style::default().bg(self.theme.primary).fg(self.theme.bg)
             } else if active {
-                Style::default().bg(ELEMENT).fg(TEXT)
+                Style::default().bg(self.theme.element).fg(self.theme.text)
             } else {
                 style
             };
@@ -658,16 +681,16 @@ impl App {
             ));
             let marker = if active { "▸ " } else { "  " };
             let marker_color = if focused_active {
-                BG
+                self.theme.bg
             } else if active {
-                PRIMARY
+                self.theme.primary
             } else {
-                TEXT_FAINT
+                self.theme.text_faint
             };
             let label_width = width.saturating_sub(2 + 5);
             let mut spans = vec![fg(marker, marker_color)];
             if let Some(color) = color {
-                spans.push(fg("● ", if focused_active { BG } else { color }));
+                spans.push(fg("● ", if focused_active { self.theme.bg } else { color }));
             }
             spans.push(fg(
                 pad_display(
@@ -676,16 +699,20 @@ impl App {
                     false,
                 ),
                 if focused_active {
-                    BG
+                    self.theme.bg
                 } else if active {
-                    TEXT
+                    self.theme.text
                 } else {
-                    TEXT_MUTED
+                    self.theme.text_muted
                 },
             ));
             spans.push(fg(
                 pad_display(&count.to_string(), 5, true),
-                if focused_active { BG } else { TEXT_FAINT },
+                if focused_active {
+                    self.theme.bg
+                } else {
+                    self.theme.text_faint
+                },
             ));
             lines.push(padded_line(spans, width, line_style));
         }
@@ -696,7 +723,7 @@ impl App {
                 lines.push(plain_padded(
                     format!("⚠ {}", issue.message),
                     width,
-                    Style::default().bg(PANEL).fg(WARNING),
+                    Style::default().bg(self.theme.panel).fg(self.theme.warning),
                 ));
             }
         }
@@ -707,7 +734,9 @@ impl App {
             bottom.push(plain_padded(
                 "MODEL".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(TEXT_MUTED),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_muted),
             ));
         }
         match self.ai_config.active() {
@@ -715,7 +744,7 @@ impl App {
                 bottom.push(plain_padded(
                     connection.provider.meta().short_name.to_string(),
                     width,
-                    Style::default().bg(PANEL).fg(PRIMARY),
+                    Style::default().bg(self.theme.panel).fg(self.theme.primary),
                 ));
                 let model = connection
                     .model_label
@@ -731,7 +760,9 @@ impl App {
                     bottom.push(plain_padded(
                         "/connect to change model".to_string(),
                         width,
-                        Style::default().bg(PANEL).fg(TEXT_FAINT),
+                        Style::default()
+                            .bg(self.theme.panel)
+                            .fg(self.theme.text_faint),
                     ));
                 }
             }
@@ -739,12 +770,16 @@ impl App {
                 bottom.push(plain_padded(
                     "No model connected".to_string(),
                     width,
-                    Style::default().bg(PANEL).fg(TEXT_MUTED),
+                    Style::default()
+                        .bg(self.theme.panel)
+                        .fg(self.theme.text_muted),
                 ));
                 bottom.push(plain_padded(
                     "/connect to add one".to_string(),
                     width,
-                    Style::default().bg(PANEL).fg(TEXT_FAINT),
+                    Style::default()
+                        .bg(self.theme.panel)
+                        .fg(self.theme.text_faint),
                 ));
             }
         }
@@ -758,8 +793,12 @@ impl App {
                 hint.to_string(),
                 width,
                 Style::default()
-                    .bg(PANEL)
-                    .fg(if sidebar_focused { PRIMARY } else { TEXT_FAINT }),
+                    .bg(self.theme.panel)
+                    .fg(if sidebar_focused {
+                        self.theme.primary
+                    } else {
+                        self.theme.text_faint
+                    }),
             ));
         }
         let available = inner.height as usize;
@@ -795,7 +834,7 @@ impl App {
         let width = area.width as usize;
         let height = area.height as usize;
         let mut output: Vec<Line<'static>> = Vec::new();
-        let list_style = Style::default().bg(PANEL).fg(TEXT);
+        let list_style = Style::default().bg(self.theme.panel).fg(self.theme.text);
         let scroll = self.scroll;
         let end = scroll + height;
         let active_filtered = self.active.min(indices.len().saturating_sub(1));
@@ -811,7 +850,7 @@ impl App {
                     let label = format!("── {group} ");
                     let dashes = "─".repeat(width.saturating_sub(display_width(&label)));
                     output.push(padded_line(
-                        vec![fg(format!("{label}{dashes}"), BORDER)],
+                        vec![fg(format!("{label}{dashes}"), self.theme.border)],
                         width,
                         list_style,
                     ));
@@ -829,13 +868,13 @@ impl App {
             let active = filtered_index == active_filtered;
             let selected = self.selected.contains(&session.key());
             let row_bg = if active {
-                ELEMENT
+                self.theme.element
             } else if selected {
-                ELEMENT_SOFT
+                self.theme.element_soft
             } else {
-                PANEL
+                self.theme.panel
             };
-            let row_style = Style::default().bg(row_bg).fg(TEXT);
+            let row_style = Style::default().bg(row_bg).fg(self.theme.text);
             let row_lines = self.session_lines(session, width, active, selected, row_style);
             for (line_offset, line) in row_lines.into_iter().enumerate() {
                 let global = row_start + line_offset;
@@ -869,7 +908,7 @@ impl App {
         selected: bool,
         row_style: Style,
     ) -> Vec<Line<'static>> {
-        let agent_color = agent_color(session.agent);
+        let agent_color = self.theme.agent_color(session.agent);
         let marker = if active {
             "▌ "
         } else if selected {
@@ -886,11 +925,11 @@ impl App {
         };
         let summary_width = width.saturating_sub(22).max(6);
         let summary_span_color = if session.is_ai_summary() {
-            AI
+            self.theme.ai
         } else if active {
-            TEXT
+            self.theme.text
         } else {
-            TEXT
+            self.theme.text
         };
         let summary = pad_display(&summary_text, summary_width, false);
         let line1 = padded_line(
@@ -898,15 +937,15 @@ impl App {
                 fg(
                     marker,
                     if active {
-                        PRIMARY
+                        self.theme.primary
                     } else if selected {
-                        SUCCESS
+                        self.theme.success
                     } else {
-                        TEXT_FAINT
+                        self.theme.text_faint
                     },
                 ),
                 fg(tag, agent_color),
-                fg(" ", TEXT_FAINT),
+                fg(" ", self.theme.text_faint),
                 Span::styled(
                     summary,
                     Style::default()
@@ -917,8 +956,15 @@ impl App {
                             Modifier::empty()
                         }),
                 ),
-                fg(" ", TEXT_FAINT),
-                fg(size, if active { TEXT_MUTED } else { TEXT_FAINT }),
+                fg(" ", self.theme.text_faint),
+                fg(
+                    size,
+                    if active {
+                        self.theme.text_muted
+                    } else {
+                        self.theme.text_faint
+                    },
+                ),
             ],
             width,
             row_style,
@@ -931,9 +977,9 @@ impl App {
         let status_span = if remaining >= 6 {
             let shown = truncate_display(&status, remaining);
             let color = match session.activity {
-                crate::model::Activity::Running => WARNING,
-                crate::model::Activity::Unknown => ERROR,
-                crate::model::Activity::Idle => TEXT_FAINT,
+                crate::model::Activity::Running => self.theme.warning,
+                crate::model::Activity::Unknown => self.theme.error,
+                crate::model::Activity::Idle => self.theme.text_faint,
             };
             let gap = remaining.saturating_sub(display_width(&shown));
             Some(vec![
@@ -944,8 +990,15 @@ impl App {
             None
         };
         let mut spans2 = vec![
-            fg(id_prefix, TEXT_FAINT),
-            fg(session.id.clone(), if active { TEXT } else { TEXT_MUTED }),
+            fg(id_prefix, self.theme.text_faint),
+            fg(
+                session.id.clone(),
+                if active {
+                    self.theme.text
+                } else {
+                    self.theme.text_muted
+                },
+            ),
         ];
         if let Some(status_span) = status_span {
             spans2.extend(status_span);
@@ -961,10 +1014,10 @@ impl App {
         let pad = width.saturating_sub(used + age_width);
         let line3 = padded_line(
             vec![
-                fg("  ", TEXT_FAINT),
-                fg(left, TEXT_MUTED),
+                fg("  ", self.theme.text_faint),
+                fg(left, self.theme.text_muted),
                 Span::styled(" ".repeat(pad), row_style),
-                fg(age, TEXT_FAINT),
+                fg(age, self.theme.text_faint),
             ],
             width,
             row_style,
@@ -973,12 +1026,16 @@ impl App {
     }
 
     fn draw_main(&self, frame: &mut Frame, area: Rect) {
-        let border_color = if self.prompt_active { PRIMARY } else { BORDER };
+        let border_color = if self.prompt_active {
+            self.theme.primary
+        } else {
+            self.theme.border
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_color))
-            .style(Style::default().bg(PANEL).fg(TEXT));
+            .style(Style::default().bg(self.theme.panel).fg(self.theme.text));
         let inner = padded_inner(block.inner(area));
         frame.render_widget(block, area);
         let chunks = Layout::vertical([
@@ -994,7 +1051,7 @@ impl App {
         // Header line
         let indices = self.filtered_indices();
         let width = header_rect.width as usize;
-        let header_style = Style::default().bg(PANEL).fg(TEXT);
+        let header_style = Style::default().bg(self.theme.panel).fg(self.theme.text);
         let query = self.effective_query();
         let mut left = format!("Sessions  {}", indices.len());
         if self.filter != Filter::All || !query.is_empty() {
@@ -1020,18 +1077,23 @@ impl App {
         let pad = width.saturating_sub(display_width(&left) + chip_width);
         let chip_style = if self.sort_menu_open {
             Style::default()
-                .bg(PRIMARY)
-                .fg(BG)
+                .bg(self.theme.primary)
+                .fg(self.theme.bg)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
-                .bg(ELEMENT)
-                .fg(PRIMARY)
+                .bg(self.theme.element)
+                .fg(self.theme.primary)
                 .add_modifier(Modifier::BOLD)
         };
         let header_line = padded_line(
             vec![
-                Span::styled(left, Style::default().fg(TEXT).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    left,
+                    Style::default()
+                        .fg(self.theme.text)
+                        .add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(" ".repeat(pad), header_style),
                 Span::styled(chip_text, chip_style),
             ],
@@ -1066,7 +1128,7 @@ impl App {
                 lines.push(plain_padded(
                     String::new(),
                     list_rect.width as usize,
-                    Style::default().bg(PANEL).fg(TEXT),
+                    Style::default().bg(self.theme.panel).fg(self.theme.text),
                 ));
             }
             lines.push(
@@ -1074,41 +1136,53 @@ impl App {
                     .alignment(Alignment::Center)
                     .style(
                         Style::default()
-                            .fg(if self.loading { PRIMARY } else { TEXT })
-                            .bg(PANEL),
+                            .fg(if self.loading {
+                                self.theme.primary
+                            } else {
+                                self.theme.text
+                            })
+                            .bg(self.theme.panel),
                     ),
             );
             lines.push(
                 Line::from(truncate_display(&hint, list_rect.width as usize))
                     .alignment(Alignment::Center)
-                    .style(Style::default().fg(TEXT_FAINT).bg(PANEL)),
+                    .style(
+                        Style::default()
+                            .fg(self.theme.text_faint)
+                            .bg(self.theme.panel),
+                    ),
             );
             frame.render_widget(
-                Paragraph::new(Text::from(lines)).style(Style::default().bg(PANEL)),
+                Paragraph::new(Text::from(lines)).style(Style::default().bg(self.theme.panel)),
                 list_rect,
             );
         } else {
             let lines = self.list_rows(&indices, list_rect);
             frame.render_widget(
-                Paragraph::new(Text::from(lines)).style(Style::default().bg(PANEL)),
+                Paragraph::new(Text::from(lines)).style(Style::default().bg(self.theme.panel)),
                 list_rect,
             );
         }
 
         // Prompt bar
         let prompt_border = if self.prompt_active {
-            PRIMARY
+            self.theme.primary
         } else if !self.query.is_empty() {
-            BORDER_ACTIVE
+            self.theme.border_active
         } else {
-            BORDER
+            self.theme.border
         };
         self.prompt_rect.set(prompt_rect);
         let prompt_block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(prompt_border))
-            .style(Style::default().bg(PANEL_ALT).fg(TEXT));
+            .style(
+                Style::default()
+                    .bg(self.theme.panel_alt)
+                    .fg(self.theme.text),
+            );
         let prompt_inner = prompt_block.inner(prompt_rect);
         frame.render_widget(prompt_block, prompt_rect);
         let available = prompt_inner.width.saturating_sub(2) as usize;
@@ -1118,9 +1192,9 @@ impl App {
                 available.saturating_sub(3).max(4),
             );
             Line::from(vec![
-                fg("❯ ", PRIMARY),
-                fg("▌ ", PRIMARY),
-                fg(placeholder, TEXT_FAINT),
+                fg("❯ ", self.theme.primary),
+                fg("▌ ", self.theme.primary),
+                fg(placeholder, self.theme.text_faint),
             ])
         } else if self.prompt_active {
             let body_width = available.max(4);
@@ -1157,24 +1231,24 @@ impl App {
                 String::new()
             };
             Line::from(vec![
-                fg("❯ ", PRIMARY),
-                fg(body, TEXT),
-                fg(final_suffix, TEXT_FAINT),
+                fg("❯ ", self.theme.primary),
+                fg(body, self.theme.text),
+                fg(final_suffix, self.theme.text_faint),
             ])
         } else if !self.query.is_empty() {
             Line::from(vec![
-                fg("⌕ ", PRIMARY),
+                fg("⌕ ", self.theme.primary),
                 fg(
                     truncate_display(&self.query, body_width_plain(available)),
-                    TEXT,
+                    self.theme.text,
                 ),
             ])
         } else {
             Line::from(vec![
-                fg("❯ ", TEXT_FAINT),
+                fg("❯ ", self.theme.text_faint),
                 fg(
                     truncate_display("Search or type /connect", body_width_plain(available)),
-                    TEXT_FAINT,
+                    self.theme.text_faint,
                 ),
             ])
         };
@@ -1185,7 +1259,11 @@ impl App {
             height: 1,
         };
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(PANEL_ALT).fg(TEXT)),
+            Paragraph::new(line).style(
+                Style::default()
+                    .bg(self.theme.panel_alt)
+                    .fg(self.theme.text),
+            ),
             prompt_area,
         );
 
@@ -1217,8 +1295,12 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(PRIMARY))
-            .style(Style::default().bg(PANEL_ALT).fg(TEXT));
+            .border_style(Style::default().fg(self.theme.primary))
+            .style(
+                Style::default()
+                    .bg(self.theme.panel_alt)
+                    .fg(self.theme.text),
+            );
         let raw_inner = block.inner(rect);
         let inner = padded_inner(raw_inner);
         frame.render_widget(block, rect);
@@ -1249,21 +1331,30 @@ impl App {
                 "  "
             };
             let line_style = if highlighted {
-                Style::default().bg(ELEMENT).fg(TEXT)
+                Style::default().bg(self.theme.element).fg(self.theme.text)
             } else {
-                Style::default().bg(PANEL_ALT).fg(TEXT)
+                Style::default()
+                    .bg(self.theme.panel_alt)
+                    .fg(self.theme.text)
             };
             let label_color = if selected {
-                PRIMARY
+                self.theme.primary
             } else if highlighted {
-                TEXT
+                self.theme.text
             } else {
-                TEXT_MUTED
+                self.theme.text_muted
             };
             let label = pad_display(mode.label(), content_width.saturating_sub(2), false);
             lines.push(padded_line(
                 vec![
-                    fg(marker, if selected { PRIMARY } else { TEXT_FAINT }),
+                    fg(
+                        marker,
+                        if selected {
+                            self.theme.primary
+                        } else {
+                            self.theme.text_faint
+                        },
+                    ),
                     fg(label, label_color),
                 ],
                 content_width,
@@ -1273,7 +1364,7 @@ impl App {
         self.sort_option_rects.borrow_mut().clear();
         self.sort_option_rects.borrow_mut().extend(option_rects);
         frame.render_widget(
-            Paragraph::new(Text::from(lines)).style(Style::default().bg(PANEL_ALT)),
+            Paragraph::new(Text::from(lines)).style(Style::default().bg(self.theme.panel_alt)),
             inner,
         );
     }
@@ -1282,17 +1373,17 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(BORDER))
-            .style(Style::default().bg(PANEL).fg(TEXT));
+            .border_style(Style::default().fg(self.theme.border))
+            .style(Style::default().bg(self.theme.panel).fg(self.theme.text));
         let inner = padded_inner(block.inner(area));
         frame.render_widget(block, area);
         let width = inner.width as usize;
         let height = inner.height as usize;
-        let base_style = Style::default().bg(PANEL).fg(TEXT);
+        let base_style = Style::default().bg(self.theme.panel).fg(self.theme.text);
         let mut lines: Vec<Line<'static>> = Vec::new();
         let Some(session) = self.active_session() else {
             lines.push(padded_line(
-                vec![fg("DETAILS", TEXT_MUTED)],
+                vec![fg("DETAILS", self.theme.text_muted)],
                 width,
                 base_style,
             ));
@@ -1312,9 +1403,9 @@ impl App {
         let pad = width.saturating_sub(display_width(left) + display_width(agent_name));
         lines.push(padded_line(
             vec![
-                fg(left, TEXT_MUTED),
+                fg(left, self.theme.text_muted),
                 Span::styled(" ".repeat(pad), base_style),
-                fg(agent_name, agent_color(session.agent)),
+                fg(agent_name, self.theme.agent_color(session.agent)),
             ],
             width,
             base_style,
@@ -1329,12 +1420,16 @@ impl App {
             let span = Span::styled(
                 part,
                 Style::default()
-                    .fg(if session.is_ai_summary() { AI } else { TEXT })
+                    .fg(if session.is_ai_summary() {
+                        self.theme.ai
+                    } else {
+                        self.theme.text
+                    })
                     .add_modifier(Modifier::BOLD),
             );
             let mut spans = vec![span];
             if index == 0 && session.is_ai_summary() {
-                spans.insert(0, fg("✦ ", AI));
+                spans.insert(0, fg("✦ ", self.theme.ai));
             }
             // Re-wrap not needed; width already respected.
             let used: usize = spans.iter().map(|s| display_width(&s.content)).sum();
@@ -1358,11 +1453,13 @@ impl App {
         lines.push(plain_padded(
             "SESSION ID".to_string(),
             width,
-            Style::default().bg(PANEL).fg(TEXT_MUTED),
+            Style::default()
+                .bg(self.theme.panel)
+                .fg(self.theme.text_muted),
         ));
         if display_width(&session.id) <= width {
             lines.push(padded_line(
-                vec![fg(session.id.clone(), TEXT)],
+                vec![fg(session.id.clone(), self.theme.text)],
                 width,
                 base_style,
             ));
@@ -1389,7 +1486,7 @@ impl App {
                         " ".repeat(label_width)
                     };
                     lines.push(padded_line(
-                        vec![fg(left, TEXT_FAINT), fg(part, color)],
+                        vec![fg(left, self.theme.text_faint), fg(part, color)],
                         width,
                         base_style,
                     ));
@@ -1398,14 +1495,14 @@ impl App {
                 lines.push(plain_padded(format!("{label}: {value}"), width, base_style));
             }
         };
-        meta("PROFILE", session.profile.clone(), TEXT_MUTED);
+        meta("PROFILE", session.profile.clone(), self.theme.text_muted);
         meta(
             "PROJECT",
             session
                 .project
                 .clone()
                 .unwrap_or_else(|| "(not reported)".to_string()),
-            TEXT_MUTED,
+            self.theme.text_muted,
         );
         meta(
             "AGE",
@@ -1414,9 +1511,13 @@ impl App {
                 session.age_label(self.now_ms),
                 format_timestamp(session.updated_at_ms)
             ),
-            TEXT_MUTED,
+            self.theme.text_muted,
         );
-        meta("SIZE", format_size(session.size_bytes), TEXT_MUTED);
+        meta(
+            "SIZE",
+            format_size(session.size_bytes),
+            self.theme.text_muted,
+        );
         meta(
             "ACTIVITY",
             format!(
@@ -1429,31 +1530,31 @@ impl App {
                     .unwrap_or_default()
             ),
             match session.activity {
-                crate::model::Activity::Running => WARNING,
-                crate::model::Activity::Unknown => ERROR,
-                crate::model::Activity::Idle => SUCCESS,
+                crate::model::Activity::Running => self.theme.warning,
+                crate::model::Activity::Unknown => self.theme.error,
+                crate::model::Activity::Idle => self.theme.success,
             },
         );
         meta(
             "DELETION",
             session.deletion_scope.label().to_string(),
-            TEXT_MUTED,
+            self.theme.text_muted,
         );
         if session.archived {
-            meta("ARCHIVED", "yes".to_string(), TEXT_MUTED);
+            meta("ARCHIVED", "yes".to_string(), self.theme.text_muted);
         }
         if let Some(block_reason) = session.deletion_block_reason() {
             lines.push(plain_padded(String::new(), width, base_style));
             lines.push(plain_padded(
                 "WILL BE SKIPPED".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(WARNING),
+                Style::default().bg(self.theme.panel).fg(self.theme.warning),
             ));
             for part in wrap_text(&block_reason, width, 3) {
                 lines.push(plain_padded(
                     part,
                     width,
-                    Style::default().bg(PANEL).fg(WARNING),
+                    Style::default().bg(self.theme.panel).fg(self.theme.warning),
                 ));
             }
         }
@@ -1469,7 +1570,9 @@ impl App {
                 lines.push(plain_padded(
                     text,
                     width,
-                    Style::default().bg(PANEL).fg(TEXT_MUTED),
+                    Style::default()
+                        .bg(self.theme.panel)
+                        .fg(self.theme.text_muted),
                 ));
             }
         }
@@ -1486,28 +1589,35 @@ impl App {
             lines.push(plain_padded(
                 "◌ Generating AI synopsis…".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(PRIMARY),
+                Style::default().bg(self.theme.panel).fg(self.theme.primary),
             ));
             lines.push(plain_padded(
                 "esc cancels after the current request".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(TEXT_FAINT),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_faint),
             ));
         } else if let Some(error) = self.ai_errors.get(&key) {
             lines.push(plain_padded(
                 "! AI summary failed".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(ERROR),
+                Style::default().bg(self.theme.panel).fg(self.theme.error),
             ));
             for part in wrap_text(error, width, 2) {
                 lines.push(plain_padded(
                     part,
                     width,
-                    Style::default().bg(PANEL).fg(TEXT_MUTED),
+                    Style::default()
+                        .bg(self.theme.panel)
+                        .fg(self.theme.text_muted),
                 ));
             }
             lines.push(padded_line(
-                vec![fg("i", PRIMARY), fg(" retry AI summary", TEXT_MUTED)],
+                vec![
+                    fg("i", self.theme.primary),
+                    fg(" retry AI summary", self.theme.text_muted),
+                ],
                 width,
                 base_style,
             ));
@@ -1518,34 +1628,47 @@ impl App {
                     session.summary_model.as_deref().unwrap_or("AI")
                 ),
                 width,
-                Style::default().bg(PANEL).fg(AI),
+                Style::default().bg(self.theme.panel).fg(self.theme.ai),
             ));
             lines.push(padded_line(
-                vec![fg("i", PRIMARY), fg(" regenerate", TEXT_FAINT)],
+                vec![
+                    fg("i", self.theme.primary),
+                    fg(" regenerate", self.theme.text_faint),
+                ],
                 width,
                 base_style,
             ));
         } else if let Some(connection) = self.ai_config.active() {
             lines.push(padded_line(
-                vec![fg("i", PRIMARY), fg(" generate AI summary", TEXT_MUTED)],
+                vec![
+                    fg("i", self.theme.primary),
+                    fg(" generate AI summary", self.theme.text_muted),
+                ],
                 width,
                 base_style,
             ));
             lines.push(plain_padded(
                 format!("via {}", ai::connection_display_name(connection)),
                 width,
-                Style::default().bg(PANEL).fg(TEXT_FAINT),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_faint),
             ));
         } else {
             lines.push(padded_line(
-                vec![fg("i", PRIMARY), fg(" summarize with AI", TEXT_MUTED)],
+                vec![
+                    fg("i", self.theme.primary),
+                    fg(" summarize with AI", self.theme.text_muted),
+                ],
                 width,
                 base_style,
             ));
             lines.push(plain_padded(
                 "Use /connect to add a model".to_string(),
                 width,
-                Style::default().bg(PANEL).fg(TEXT_FAINT),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_faint),
             ));
         }
 
@@ -1589,13 +1712,184 @@ impl App {
                 lines,
                 scroll,
             } => self.draw_result_modal(frame, area, title, *tone, lines, *scroll),
+            Modal::Themes {
+                search,
+                index,
+                original,
+            } => self.draw_themes_modal(frame, area, search, *index, original),
             Modal::Connect(state) => self.draw_connect_modal(frame, area, state),
         }
     }
 
+    fn draw_themes_modal(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        search: &str,
+        index: usize,
+        original: &str,
+    ) {
+        let _ = original;
+        let width = area.width.saturating_sub(4).min(64).max(30);
+        let height = area.height.saturating_sub(2).min(22).max(8);
+        let border = self.theme.primary;
+        let (rect, inner, block) = cleared_block(
+            area,
+            width,
+            height,
+            border,
+            Some(Line::from(strong(" Themes ", border))),
+            &self.theme,
+        );
+        frame.render_widget(Clear, rect);
+        frame.render_widget(block, rect);
+        let inner_width = inner.width as usize;
+        if inner.height < 3 || inner_width == 0 {
+            return;
+        }
+        let panel_style = Style::default().bg(self.theme.panel).fg(self.theme.text);
+        let search_line = if search.is_empty() {
+            Line::from(vec![
+                fg("⌕ ", self.theme.primary),
+                fg("Search themes", self.theme.text_faint),
+            ])
+        } else {
+            Line::from(vec![
+                fg("⌕ ", self.theme.primary),
+                fg(
+                    format!(
+                        "{}▌",
+                        truncate_display(search, inner_width.saturating_sub(4))
+                    ),
+                    self.theme.text,
+                ),
+            ])
+        };
+        frame.render_widget(
+            Paragraph::new(search_line).style(panel_style),
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+        if inner.height > 2 {
+            frame.render_widget(
+                Paragraph::new(Line::from(fg("─".repeat(inner_width), self.theme.border)))
+                    .style(panel_style),
+                Rect {
+                    x: inner.x,
+                    y: inner.y + 1,
+                    width: inner.width,
+                    height: 1,
+                },
+            );
+        }
+        let filtered = theme::filtered_themes(search);
+        let rows_top = inner.y.saturating_add(2);
+        let footer_y = inner.y + inner.height.saturating_sub(1);
+        let visible_rows = footer_y.saturating_sub(rows_top) as usize;
+        if visible_rows > 0 {
+            if filtered.is_empty() {
+                let msg = truncate_display(
+                    &format!("No themes match \"{}\"", search.trim()),
+                    inner_width,
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(fg(msg, self.theme.text_muted))).style(panel_style),
+                    Rect {
+                        x: inner.x,
+                        y: rows_top,
+                        width: inner.width,
+                        height: 1,
+                    },
+                );
+            } else {
+                let selected = index.min(filtered.len().saturating_sub(1));
+                let start = if selected >= visible_rows {
+                    selected + 1 - visible_rows
+                } else {
+                    0
+                };
+                for row in 0..visible_rows {
+                    let item_index = start + row;
+                    let Some(name) = filtered.get(item_index).copied() else {
+                        break;
+                    };
+                    let y = rows_top + row as u16;
+                    let is_selected = item_index == selected;
+                    let row_style = if is_selected {
+                        Style::default().bg(self.theme.element).fg(self.theme.text)
+                    } else {
+                        panel_style
+                    };
+                    let swatch = ThemePalette::for_name(name).unwrap_or(self.theme);
+                    let marker = if is_selected { "▸ " } else { "  " };
+                    let label_width = inner_width.saturating_sub(4);
+                    let spans = vec![
+                        fg(
+                            marker,
+                            if is_selected {
+                                self.theme.primary
+                            } else {
+                                self.theme.text_faint
+                            },
+                        ),
+                        fg("■ ", swatch.primary),
+                        fg(
+                            pad_display(name, label_width, false),
+                            if is_selected {
+                                self.theme.text
+                            } else {
+                                self.theme.text_muted
+                            },
+                        ),
+                        fg(if is_selected { "●" } else { " " }, self.theme.primary),
+                    ];
+                    frame.render_widget(
+                        Paragraph::new(padded_line(spans, inner_width, row_style)).style(row_style),
+                        Rect {
+                            x: inner.x,
+                            y,
+                            width: inner.width,
+                            height: 1,
+                        },
+                    );
+                    self.modal_hotspots.borrow_mut().push((
+                        ModalClick::ThemeRow(item_index),
+                        Rect {
+                            x: inner.x,
+                            y,
+                            width: inner.width,
+                            height: 1,
+                        },
+                    ));
+                }
+            }
+        }
+        let footer = format!(
+            "{} theme(s) · ↑↓ move · enter apply · esc cancel · type to search · click to apply",
+            filtered.len()
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(fg(
+                truncate_display(&footer, inner_width),
+                self.theme.text_faint,
+            )))
+            .style(panel_style),
+            Rect {
+                x: inner.x,
+                y: footer_y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+
     fn draw_toast(&self, frame: &mut Frame, toast: &Toast) {
         let area = frame.area();
-        let color = toast_color(toast.tone);
+        let color = toast_color(toast.tone, &self.theme);
         let width = (display_width(&toast.text) as u16 + 6)
             .clamp(26, 68)
             .min(area.width.saturating_sub(4));
@@ -1610,13 +1904,13 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(color))
-            .style(Style::default().bg(PANEL_ALT).fg(color));
+            .style(Style::default().bg(self.theme.panel_alt).fg(color));
         let inner = padded_inner(block.inner(rect));
         frame.render_widget(block, rect);
         let text = truncate_display(&toast.text, inner.width as usize);
         frame.render_widget(
             Paragraph::new(Line::from(fg(text, color)))
-                .style(Style::default().bg(PANEL_ALT).fg(color)),
+                .style(Style::default().bg(self.theme.panel_alt).fg(color)),
             inner,
         );
     }
@@ -1657,6 +1951,7 @@ impl App {
             ("/sidebar enter", "Expand and focus the sidebar", false),
             ("/sidebar collapse", "Collapse the sidebar and return to sessions", false),
             ("/opencode", "Open active chat in OpenCode (compacts context and starts a new terminal)", false),
+            ("/themes", "Search and apply a UI theme (35 built-in themes; saved for next launch)", false),
             ("/refresh", "Refresh the preview", false),
             ("/help", "Show this help", false),
             ("/quit", "Exit", false),
@@ -1677,7 +1972,7 @@ impl App {
         let help_right_width = (width as usize).saturating_sub(4 + help_left_width).max(24);
         for (left, right, header) in rows {
             if header {
-                lines.push(Line::from(strong(left.to_string(), PRIMARY)));
+                lines.push(Line::from(strong(left.to_string(), self.theme.primary)));
             } else if left.is_empty() && right.is_empty() {
                 lines.push(Line::from(""));
             } else {
@@ -1694,8 +1989,15 @@ impl App {
                         " ".repeat(help_left_width)
                     };
                     lines.push(Line::from(vec![
-                        fg(left_col, if part_index == 0 { TEXT } else { TEXT_FAINT }),
-                        fg(part, TEXT_MUTED),
+                        fg(
+                            left_col,
+                            if part_index == 0 {
+                                self.theme.text
+                            } else {
+                                self.theme.text_faint
+                            },
+                        ),
+                        fg(part, self.theme.text_muted),
                     ]));
                 }
             }
@@ -1706,11 +2008,15 @@ impl App {
             } else {
                 "unavailable"
             };
-            let color = if summary.available { SUCCESS } else { ERROR };
+            let color = if summary.available {
+                self.theme.success
+            } else {
+                self.theme.error
+            };
             lines.push(Line::from(vec![
                 fg(
                     pad_display(summary.agent.display_name(), 12, false),
-                    agent_color(summary.agent),
+                    self.theme.agent_color(summary.agent),
                 ),
                 fg(
                     format!("{mark} · {} session(s)", summary.session_count),
@@ -1719,7 +2025,8 @@ impl App {
             ]));
             if let Some(message) = &summary.message {
                 lines.push(
-                    Line::from(format!("    {message}")).style(Style::default().fg(TEXT_FAINT)),
+                    Line::from(format!("    {message}"))
+                        .style(Style::default().fg(self.theme.text_faint)),
                 );
             }
         }
@@ -1738,7 +2045,7 @@ impl App {
                         if index == 0 { "  ⚠ " } else { "    " },
                         part
                     ))
-                    .style(Style::default().fg(WARNING)),
+                    .style(Style::default().fg(self.theme.warning)),
                 );
             }
         }
@@ -1748,7 +2055,7 @@ impl App {
             width,
             height,
             "Help & commands",
-            PRIMARY,
+            self.theme.primary,
             lines,
             scroll,
             "↑↓ scroll · esc close",
@@ -1774,6 +2081,7 @@ impl App {
             height,
             border,
             Some(Line::from(strong(format!(" {title} "), border))),
+            &self.theme,
         );
         frame.render_widget(Clear, rect);
         frame.render_widget(block, rect);
@@ -1785,16 +2093,17 @@ impl App {
         let visible_lines: Vec<Line<'static>> =
             lines.into_iter().skip(scroll).take(visible).collect();
         frame.render_widget(
-            Paragraph::new(Text::from(visible_lines)).style(Style::default().bg(PANEL).fg(TEXT)),
+            Paragraph::new(Text::from(visible_lines))
+                .style(Style::default().bg(self.theme.panel).fg(self.theme.text)),
             inner_chunks[0],
         );
         let footer_rect = inner_chunks[1];
         frame.render_widget(
             Paragraph::new(Line::from(fg(
                 truncate_display(footer, footer_rect.width as usize),
-                TEXT_FAINT,
+                self.theme.text_faint,
             )))
-            .style(Style::default().bg(PANEL)),
+            .style(Style::default().bg(self.theme.panel)),
             footer_rect,
         );
     }
@@ -1818,34 +2127,34 @@ impl App {
         };
         lines.push(Line::from(strong(
             format!("Delete {} selected session(s)?", targets.len()),
-            ERROR,
+            self.theme.error,
         )));
         lines.push(Line::from(fg(
             "Permanent deletion through official agent interfaces only. No file fallback.",
-            TEXT_MUTED,
+            self.theme.text_muted,
         )));
         if targets.iter().any(|t| t.removes_child_sessions) {
             lines.push(Line::from(fg(
                 "⚠ Codex and OpenCode deletion also removes the session's child sessions.",
-                WARNING,
+                self.theme.warning,
             )));
         }
         if targets.iter().any(|t| t.agent == AgentKind::ClaudeCode) {
             lines.push(Line::from(fg(
                 "⚠ Claude Code: local transcript deletion only — not cloud deletion.",
-                WARNING,
+                self.theme.warning,
             )));
         }
         lines.push(Line::from(fg(
             "Running sessions, unknown activity, and deletion-unsupported versions are skipped.",
-            TEXT_FAINT,
+            self.theme.text_faint,
         )));
         if targets.len() > 1 || total_size.is_some() {
             let mut total = format!("Total: {} session(s)", targets.len());
             if let Some(size) = total_size {
                 total.push_str(&format!(" · {} known size", format_size(Some(size))));
             }
-            lines.push(Line::from(fg(total, TEXT_FAINT)));
+            lines.push(Line::from(fg(total, self.theme.text_faint)));
         }
         lines.push(Line::from(""));
         let shown = targets.len().min(4);
@@ -1856,13 +2165,13 @@ impl App {
             lines.push(Line::from(vec![
                 fg(
                     format!("{} ", target.agent.tag()),
-                    agent_color(target.agent),
+                    self.theme.agent_color(target.agent),
                 ),
-                fg(target.id.clone(), TEXT),
-                fg("  ", TEXT_FAINT),
+                fg(target.id.clone(), self.theme.text),
+                fg("  ", self.theme.text_faint),
                 fg(
                     truncate_display(target.display_summary(), summary_budget),
-                    TEXT_MUTED,
+                    self.theme.text_muted,
                 ),
             ]));
             if let Some(reason) = target.deletion_block_reason() {
@@ -1871,37 +2180,40 @@ impl App {
                         "    will be skipped: {}",
                         truncate_display(&reason, inner_width.saturating_sub(20))
                     ),
-                    WARNING,
+                    self.theme.warning,
                 )));
             }
         }
         if targets.len() > shown {
             lines.push(Line::from(fg(
                 format!("  + {} more session(s)", targets.len() - shown),
-                TEXT_FAINT,
+                self.theme.text_faint,
             )));
         }
         lines.push(Line::from(""));
         let needs_typing = App::needs_typed_confirmation(targets);
         if let Some(typed) = typing {
             lines.push(Line::from(vec![
-                fg("Type DELETE to confirm: ", WARNING),
-                Span::styled(format!(" {typed}▌ "), Style::default().bg(ELEMENT).fg(TEXT)),
+                fg("Type DELETE to confirm: ", self.theme.warning),
+                Span::styled(
+                    format!(" {typed}▌ "),
+                    Style::default().bg(self.theme.element).fg(self.theme.text),
+                ),
                 fg(
                     type_error.map(|e| format!("  {e}")).unwrap_or_default(),
-                    ERROR,
+                    self.theme.error,
                 ),
             ]));
         } else {
             let cancel_style = if focus == ConfirmFocus::Cancel {
-                Style::default().bg(ELEMENT).fg(TEXT)
+                Style::default().bg(self.theme.element).fg(self.theme.text)
             } else {
-                Style::default().fg(TEXT_MUTED)
+                Style::default().fg(self.theme.text_muted)
             };
             let confirm_style = if focus == ConfirmFocus::Confirm {
-                Style::default().bg(ERROR).fg(BG)
+                Style::default().bg(self.theme.error).fg(self.theme.bg)
             } else {
-                Style::default().fg(ERROR)
+                Style::default().fg(self.theme.error)
             };
             let needs = if needs_typing {
                 " (then type DELETE)"
@@ -1911,7 +2223,7 @@ impl App {
             lines.push(
                 Line::from(vec![
                     Span::styled(" Cancel ", cancel_style),
-                    fg("   ", TEXT_FAINT),
+                    fg("   ", self.theme.text_faint),
                     Span::styled(
                         format!(" Delete {}{} ", targets.len(), needs),
                         confirm_style,
@@ -1936,7 +2248,16 @@ impl App {
                 (ModalClick::ConfirmConfirm, confirm_label.as_str()),
             ];
             let line_index = lines.len().saturating_sub(1);
-            let hotspots = button_row_hotspots(area, width, height, ERROR, line_index, &labels, 3);
+            let hotspots = button_row_hotspots(
+                area,
+                width,
+                height,
+                self.theme.error,
+                line_index,
+                &labels,
+                3,
+                &self.theme,
+            );
             self.modal_hotspots.borrow_mut().extend(hotspots);
         }
         let footer = if typing.is_some() {
@@ -1952,7 +2273,7 @@ impl App {
             width,
             height,
             "Confirm deletion",
-            ERROR,
+            self.theme.error,
             lines,
             0,
             footer,
@@ -1984,7 +2305,7 @@ impl App {
         let mut lines: Vec<Line<'static>> = Vec::new();
         lines.push(Line::from(strong(
             "Send metadata excerpts for an AI synopsis?",
-            PRIMARY,
+            self.theme.primary,
         )));
         for part in wrap_text(
             &format!(
@@ -1995,7 +2316,7 @@ impl App {
             inner_width,
             2,
         ) {
-            lines.push(Line::from(fg(part, TEXT)));
+            lines.push(Line::from(fg(part, self.theme.text)));
         }
         lines.push(Line::from(""));
         let bullets = [
@@ -2015,25 +2336,25 @@ impl App {
                     } else {
                         format!("  {part}")
                     },
-                    TEXT_MUTED,
+                    self.theme.text_muted,
                 )));
             }
         }
         lines.push(Line::from(""));
         let cancel_style = if focus == ConfirmFocus::Cancel {
-            Style::default().bg(ELEMENT).fg(TEXT)
+            Style::default().bg(self.theme.element).fg(self.theme.text)
         } else {
-            Style::default().fg(TEXT_MUTED)
+            Style::default().fg(self.theme.text_muted)
         };
         let confirm_style = if focus == ConfirmFocus::Confirm {
-            Style::default().bg(PRIMARY).fg(BG)
+            Style::default().bg(self.theme.primary).fg(self.theme.bg)
         } else {
-            Style::default().fg(PRIMARY)
+            Style::default().fg(self.theme.primary)
         };
         lines.push(
             Line::from(vec![
                 Span::styled(" Cancel ", cancel_style),
-                fg("   ", TEXT_FAINT),
+                fg("   ", self.theme.text_faint),
                 Span::styled(" Generate summary ", confirm_style),
             ])
             .alignment(Alignment::Right),
@@ -2046,7 +2367,16 @@ impl App {
             (ModalClick::ConsentConfirm, " Generate summary "),
         ];
         let line_index = lines.len().saturating_sub(1);
-        let hotspots = button_row_hotspots(area, width, height, PRIMARY, line_index, &labels, 3);
+        let hotspots = button_row_hotspots(
+            area,
+            width,
+            height,
+            self.theme.primary,
+            line_index,
+            &labels,
+            3,
+            &self.theme,
+        );
         self.modal_hotspots.borrow_mut().extend(hotspots);
         self.render_scroll_popup(
             frame,
@@ -2054,7 +2384,7 @@ impl App {
             width,
             height,
             "AI synopsis consent",
-            PRIMARY,
+            self.theme.primary,
             lines,
             0,
             "tab/←→ move · enter select · y generate · esc cancel",
@@ -2079,10 +2409,10 @@ impl App {
                 continue;
             }
             let color = match line.tone {
-                ToastTone::Info => TEXT_MUTED,
-                ToastTone::Success => SUCCESS,
-                ToastTone::Warning => WARNING,
-                ToastTone::Error => ERROR,
+                ToastTone::Info => self.theme.text_muted,
+                ToastTone::Success => self.theme.success,
+                ToastTone::Warning => self.theme.warning,
+                ToastTone::Error => self.theme.error,
             };
             for part in wrap_text(&line.text, wrap_width, 8) {
                 rendered.push(Line::from(fg(part, color)));
@@ -2100,7 +2430,7 @@ impl App {
             width,
             height,
             title,
-            toast_color(tone),
+            toast_color(tone, &self.theme),
             rendered,
             scroll.min(max_scroll),
             "↑↓ scroll · enter/esc close",
@@ -2170,7 +2500,7 @@ impl App {
         let inner_width = width.saturating_sub(4) as usize;
         let items = home_items(&self.ai_config);
         let index = index.min(items.len().saturating_sub(1));
-        let base_style = Style::default().bg(PANEL).fg(TEXT);
+        let base_style = Style::default().bg(self.theme.panel).fg(self.theme.text);
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut home_rows: Vec<(usize, usize)> = Vec::new();
         let connections: Vec<&ai::AiConnection> = self.ai_config.connections.iter().collect();
@@ -2178,7 +2508,9 @@ impl App {
             lines.push(plain_padded(
                 "CONNECTED".to_string(),
                 inner_width,
-                Style::default().bg(PANEL).fg(TEXT_MUTED),
+                Style::default()
+                    .bg(self.theme.panel)
+                    .fg(self.theme.text_muted),
             ));
             for connection in &connections {
                 let item_index = items
@@ -2189,7 +2521,7 @@ impl App {
                     .unwrap_or(0);
                 let selected = item_index == index;
                 let line_style = if selected {
-                    Style::default().bg(ELEMENT).fg(TEXT)
+                    Style::default().bg(self.theme.element).fg(self.theme.text)
                 } else {
                     base_style
                 };
@@ -2215,17 +2547,25 @@ impl App {
                     vec![
                         fg(
                             if selected { "▸ " } else { "  " },
-                            if selected { PRIMARY } else { TEXT_FAINT },
+                            if selected {
+                                self.theme.primary
+                            } else {
+                                self.theme.text_faint
+                            },
                         ),
                         fg(
                             pad_display(meta.short_name, 12, false),
-                            ai_provider_color(connection.provider),
+                            ai_provider_color(connection.provider, &self.theme),
                         ),
                         fg(
                             pad_display(model, label_width, false),
-                            if selected { TEXT } else { TEXT_MUTED },
+                            if selected {
+                                self.theme.text
+                            } else {
+                                self.theme.text_muted
+                            },
                         ),
-                        fg(badge, PRIMARY),
+                        fg(badge, self.theme.primary),
                     ],
                     inner_width,
                     line_style,
@@ -2240,7 +2580,9 @@ impl App {
                 "ADD A CONNECTION".to_string()
             },
             inner_width,
-            Style::default().bg(PANEL).fg(TEXT_MUTED),
+            Style::default()
+                .bg(self.theme.panel)
+                .fg(self.theme.text_muted),
         ));
         for provider in ai::AiProviderId::ALL {
             let item_index = items
@@ -2249,7 +2591,7 @@ impl App {
                 .unwrap_or(0);
             let selected = item_index == index;
             let line_style = if selected {
-                Style::default().bg(ELEMENT).fg(TEXT)
+                Style::default().bg(self.theme.element).fg(self.theme.text)
             } else {
                 base_style
             };
@@ -2265,13 +2607,21 @@ impl App {
                 vec![
                     fg(
                         if selected { "▸ " } else { "  " },
-                        if selected { PRIMARY } else { TEXT_FAINT },
+                        if selected {
+                            self.theme.primary
+                        } else {
+                            self.theme.text_faint
+                        },
                     ),
                     fg(
                         pad_display(meta.name, name_width, false),
-                        if selected { TEXT } else { TEXT_MUTED },
+                        if selected {
+                            self.theme.text
+                        } else {
+                            self.theme.text_muted
+                        },
                     ),
-                    fg(format!(" {kind}"), TEXT_FAINT),
+                    fg(format!(" {kind}"), self.theme.text_faint),
                 ],
                 inner_width,
                 line_style,
@@ -2297,12 +2647,15 @@ impl App {
         lines.push(plain_padded(
             description,
             inner_width,
-            Style::default().bg(PANEL).fg(TEXT_MUTED),
+            Style::default()
+                .bg(self.theme.panel)
+                .fg(self.theme.text_muted),
         ));
         let height = ((lines.len() as u16) + 4)
             .min(area.height.saturating_sub(2))
             .max(10);
-        let (_, inner, _) = cleared_block(area, width, height, PRIMARY, None);
+        let (_, inner, _) =
+            cleared_block(area, width, height, self.theme.primary, None, &self.theme);
         for (line_index, item_index) in home_rows {
             if (line_index as u16) + 1 < inner.height {
                 self.modal_hotspots.borrow_mut().push((
@@ -2322,7 +2675,7 @@ impl App {
             width,
             height,
             "Connect a model ",
-            PRIMARY,
+            self.theme.primary,
             lines,
             0,
             "↑↓ move · enter use · x remove · esc close",
@@ -2345,7 +2698,7 @@ impl App {
         let meta = provider.meta();
         let width = (area.width.saturating_sub(4)).min(70);
         let inner_width = width.saturating_sub(4) as usize;
-        let base_style = Style::default().bg(PANEL).fg(TEXT);
+        let base_style = Style::default().bg(self.theme.panel).fg(self.theme.text);
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut choice_rows: Vec<(usize, usize)> = Vec::new();
         let description = if mode == KeyMode::Choose {
@@ -2360,7 +2713,7 @@ impl App {
             )
         };
         for part in wrap_text(&description, inner_width, 3) {
-            lines.push(Line::from(fg(part, TEXT_MUTED)));
+            lines.push(Line::from(fg(part, self.theme.text_muted)));
         }
         lines.push(Line::from(""));
         match mode {
@@ -2372,7 +2725,7 @@ impl App {
                 for (i, title) in options.iter().enumerate() {
                     let selected = index == i;
                     let line_style = if selected {
-                        Style::default().bg(ELEMENT).fg(TEXT)
+                        Style::default().bg(self.theme.element).fg(self.theme.text)
                     } else {
                         base_style
                     };
@@ -2381,11 +2734,19 @@ impl App {
                         vec![
                             fg(
                                 if selected { "▸ " } else { "  " },
-                                if selected { PRIMARY } else { TEXT_FAINT },
+                                if selected {
+                                    self.theme.primary
+                                } else {
+                                    self.theme.text_faint
+                                },
                             ),
                             fg(
                                 truncate_display(title, inner_width.saturating_sub(2)),
-                                if selected { TEXT } else { TEXT_MUTED },
+                                if selected {
+                                    self.theme.text
+                                } else {
+                                    self.theme.text_muted
+                                },
                             ),
                         ],
                         inner_width,
@@ -2403,9 +2764,9 @@ impl App {
                     format!("{masked}▌")
                 };
                 lines.push(padded_line(
-                    vec![fg(format!("  {field}"), TEXT)],
+                    vec![fg(format!("  {field}"), self.theme.text)],
                     inner_width,
-                    Style::default().bg(ELEMENT).fg(TEXT),
+                    Style::default().bg(self.theme.element).fg(self.theme.text),
                 ));
                 lines.push(Line::from(""));
             }
@@ -2413,12 +2774,12 @@ impl App {
         if busy {
             lines.push(Line::from(fg(
                 "  ◌ Validating key and loading models…",
-                PRIMARY,
+                self.theme.primary,
             )));
         }
         if let Some(error) = error {
             for part in wrap_text(error, inner_width, 3) {
-                lines.push(Line::from(fg(part, ERROR)));
+                lines.push(Line::from(fg(part, self.theme.error)));
             }
         }
         let mut button_line_index: Option<usize> = None;
@@ -2426,13 +2787,16 @@ impl App {
             button_line_index = Some(lines.len());
             lines.push(
                 Line::from(vec![
-                    Span::styled(" Back ", Style::default().bg(ELEMENT).fg(TEXT)),
-                    fg("   ", TEXT_FAINT),
+                    Span::styled(
+                        " Back ",
+                        Style::default().bg(self.theme.element).fg(self.theme.text),
+                    ),
+                    fg("   ", self.theme.text_faint),
                     Span::styled(
                         " Continue ",
                         Style::default()
-                            .bg(PRIMARY)
-                            .fg(BG)
+                            .bg(self.theme.primary)
+                            .fg(self.theme.bg)
                             .add_modifier(Modifier::BOLD),
                     ),
                 ])
@@ -2446,12 +2810,13 @@ impl App {
             } else {
                 "Raw paste is accepted; the key stays masked, is never logged, and is not stored in config.json."
             },
-            TEXT_FAINT,
+            self.theme.text_faint,
         )));
         let height = ((lines.len() as u16) + 4)
             .min(area.height.saturating_sub(2))
             .max(10);
-        let (_, inner, _) = cleared_block(area, width, height, PRIMARY, None);
+        let (_, inner, _) =
+            cleared_block(area, width, height, self.theme.primary, None, &self.theme);
         for (line_index, choice) in choice_rows {
             if (line_index as u16) + 1 < inner.height {
                 self.modal_hotspots.borrow_mut().push((
@@ -2470,8 +2835,16 @@ impl App {
                 (ModalClick::ConnectBack, " Back "),
                 (ModalClick::ConnectContinue, " Continue "),
             ];
-            let hotspots =
-                button_row_hotspots(area, width, height, PRIMARY, line_index, &labels, 3);
+            let hotspots = button_row_hotspots(
+                area,
+                width,
+                height,
+                self.theme.primary,
+                line_index,
+                &labels,
+                3,
+                &self.theme,
+            );
             self.modal_hotspots.borrow_mut().extend(hotspots);
         }
         let footer = if mode == KeyMode::Choose {
@@ -2485,7 +2858,7 @@ impl App {
             width,
             height,
             &format!("Connect {} ", meta.name),
-            PRIMARY,
+            self.theme.primary,
             lines,
             0,
             footer,
@@ -2507,7 +2880,7 @@ impl App {
         let meta = provider.meta();
         let width = (area.width.saturating_sub(4)).min(96);
         let inner_width = width.saturating_sub(4) as usize;
-        let base_style = Style::default().bg(PANEL).fg(TEXT);
+        let base_style = Style::default().bg(self.theme.panel).fg(self.theme.text);
         let filtered = filtered_model_indices(models, search);
         let index = index.min(filtered.len().saturating_sub(1));
         let auth_line = match auth.auth_mode {
@@ -2530,26 +2903,29 @@ impl App {
         let mut model_rows: Vec<(usize, usize)> = Vec::new();
         let search_line = if search.is_empty() {
             Line::from(vec![
-                fg("⌕ ", PRIMARY),
-                fg("Search models…", TEXT_FAINT),
-                fg("▌", PRIMARY),
+                fg("⌕ ", self.theme.primary),
+                fg("Search models…", self.theme.text_faint),
+                fg("▌", self.theme.primary),
             ])
         } else {
             Line::from(vec![
-                fg("⌕ ", PRIMARY),
-                fg(search.to_string(), TEXT),
-                fg("▌", PRIMARY),
+                fg("⌕ ", self.theme.primary),
+                fg(search.to_string(), self.theme.text),
+                fg("▌", self.theme.primary),
             ])
         };
         lines.push(search_line);
         if let Some(error) = error {
-            lines.push(Line::from(fg(truncate_display(error, inner_width), ERROR)));
+            lines.push(Line::from(fg(
+                truncate_display(error, inner_width),
+                self.theme.error,
+            )));
         }
         let max_rows = (area.height as usize).saturating_sub(12).clamp(4, 16);
         if filtered.is_empty() {
             lines.push(Line::from(fg(
                 format!("No models match “{search}”"),
-                TEXT_MUTED,
+                self.theme.text_muted,
             )));
         } else {
             let max_start = filtered.len().saturating_sub(max_rows);
@@ -2558,7 +2934,7 @@ impl App {
                 let option = &models[*model_index];
                 let selected = row == index;
                 let line_style = if selected {
-                    Style::default().bg(ELEMENT).fg(TEXT)
+                    Style::default().bg(self.theme.element).fg(self.theme.text)
                 } else {
                     base_style
                 };
@@ -2568,23 +2944,27 @@ impl App {
                     .saturating_sub(2 + desc_width + usize::from(!description.is_empty()));
                 let label = truncate_display(&option.label, label_width.max(8));
                 let label_color = if option.id == "__custom__" {
-                    PRIMARY
+                    self.theme.primary
                 } else if selected {
-                    TEXT
+                    self.theme.text
                 } else {
-                    TEXT_MUTED
+                    self.theme.text_muted
                 };
                 let mut spans = vec![
                     fg(
                         if selected { "▸ " } else { "  " },
-                        if selected { PRIMARY } else { TEXT_FAINT },
+                        if selected {
+                            self.theme.primary
+                        } else {
+                            self.theme.text_faint
+                        },
                     ),
                     fg(pad_display(&label, label_width.max(8), false), label_color),
                 ];
                 if !description.is_empty() && inner_width > 20 {
                     spans.push(fg(
                         format!(" {}", truncate_display(&description, desc_width)),
-                        TEXT_FAINT,
+                        self.theme.text_faint,
                     ));
                 }
                 model_rows.push((lines.len(), row));
@@ -2594,7 +2974,14 @@ impl App {
         let height = ((lines.len() as u16) + 4)
             .min(area.height.saturating_sub(2))
             .max(8);
-        let (_, inner, _) = cleared_block(area, width, height, ai_provider_color(provider), None);
+        let (_, inner, _) = cleared_block(
+            area,
+            width,
+            height,
+            ai_provider_color(provider, &self.theme),
+            None,
+            &self.theme,
+        );
         for (line_index, filtered_index) in model_rows {
             if (line_index as u16) + 1 < inner.height {
                 self.modal_hotspots.borrow_mut().push((
@@ -2623,7 +3010,7 @@ impl App {
             width,
             height,
             &format!("Choose a model — {} · {auth_line} ", meta.short_name),
-            ai_provider_color(provider),
+            ai_provider_color(provider, &self.theme),
             lines,
             0,
             &footer,
@@ -2650,7 +3037,7 @@ impl App {
             inner_width,
             2,
         ) {
-            lines.push(Line::from(fg(part, TEXT_MUTED)));
+            lines.push(Line::from(fg(part, self.theme.text_muted)));
         }
         lines.push(Line::from(""));
         let shown = if value.is_empty() {
@@ -2662,24 +3049,30 @@ impl App {
             )
         };
         lines.push(padded_line(
-            vec![fg(format!("  {shown}"), TEXT)],
+            vec![fg(format!("  {shown}"), self.theme.text)],
             inner_width,
-            Style::default().bg(ELEMENT).fg(TEXT),
+            Style::default().bg(self.theme.element).fg(self.theme.text),
         ));
         if let Some(error) = error {
-            lines.push(Line::from(fg(truncate_display(error, inner_width), ERROR)));
+            lines.push(Line::from(fg(
+                truncate_display(error, inner_width),
+                self.theme.error,
+            )));
         }
         lines.push(Line::from(""));
         let button_line_index = lines.len();
         lines.push(
             Line::from(vec![
-                Span::styled(" Back ", Style::default().bg(ELEMENT).fg(TEXT)),
-                fg("   ", TEXT_FAINT),
+                Span::styled(
+                    " Back ",
+                    Style::default().bg(self.theme.element).fg(self.theme.text),
+                ),
+                fg("   ", self.theme.text_faint),
                 Span::styled(
                     " Use model ",
                     Style::default()
-                        .bg(PRIMARY)
-                        .fg(BG)
+                        .bg(self.theme.primary)
+                        .fg(self.theme.bg)
                         .add_modifier(Modifier::BOLD),
                 ),
             ])
@@ -2692,7 +3085,7 @@ impl App {
             } else {
                 "The model ID is passed directly to the provider."
             },
-            TEXT_FAINT,
+            self.theme.text_faint,
         )));
         let height = ((lines.len() as u16) + 4)
             .min(area.height.saturating_sub(2))
@@ -2705,10 +3098,11 @@ impl App {
             area,
             width,
             height,
-            ai_provider_color(provider),
+            ai_provider_color(provider, &self.theme),
             button_line_index,
             &labels,
             3,
+            &self.theme,
         );
         self.modal_hotspots.borrow_mut().extend(hotspots);
         self.render_scroll_popup(
@@ -2717,7 +3111,7 @@ impl App {
             width,
             height,
             "Custom model ",
-            ai_provider_color(provider),
+            ai_provider_color(provider, &self.theme),
             lines,
             0,
             "enter / click Use model · esc back",
@@ -2728,10 +3122,13 @@ impl App {
         let meta = provider.meta();
         let width = (area.width.saturating_sub(4)).min(70);
         let lines = vec![
-            Line::from(fg(format!("◌ Checking {} CLI…", meta.short_name), PRIMARY)),
+            Line::from(fg(
+                format!("◌ Checking {} CLI…", meta.short_name),
+                self.theme.primary,
+            )),
             Line::from(fg(
                 "Verifying your existing local login through the official CLI.",
-                TEXT_FAINT,
+                self.theme.text_faint,
             )),
         ];
         self.render_scroll_popup(
@@ -2740,7 +3137,7 @@ impl App {
             width,
             8,
             &format!("Connect {} ", meta.name),
-            PRIMARY,
+            self.theme.primary,
             lines,
             0,
             "Please wait… · esc close",
@@ -2759,7 +3156,7 @@ impl App {
         let inner_width = width.saturating_sub(4) as usize;
         let mut lines: Vec<Line<'static>> = Vec::new();
         for part in wrap_text(&format!("✕ {detail}"), inner_width, 3) {
-            lines.push(Line::from(fg(part, ERROR)));
+            lines.push(Line::from(fg(part, self.theme.error)));
         }
         lines.push(Line::from(""));
         let instructions = if provider == ai::AiProviderId::Codex {
@@ -2777,20 +3174,23 @@ impl App {
         };
         for paragraph in instructions {
             for part in wrap_text(paragraph, inner_width, 2) {
-                lines.push(Line::from(fg(part, TEXT_MUTED)));
+                lines.push(Line::from(fg(part, self.theme.text_muted)));
             }
         }
         lines.push(Line::from(""));
         let button_line_index = lines.len();
         lines.push(
             Line::from(vec![
-                Span::styled(" Back ", Style::default().bg(ELEMENT).fg(TEXT)),
-                fg("   ", TEXT_FAINT),
+                Span::styled(
+                    " Back ",
+                    Style::default().bg(self.theme.element).fg(self.theme.text),
+                ),
+                fg("   ", self.theme.text_faint),
                 Span::styled(
                     " Retry ",
                     Style::default()
-                        .bg(PRIMARY)
-                        .fg(BG)
+                        .bg(self.theme.primary)
+                        .fg(self.theme.bg)
                         .add_modifier(Modifier::BOLD),
                 ),
             ])
@@ -2803,8 +3203,16 @@ impl App {
             (ModalClick::ConnectBack, " Back "),
             (ModalClick::ConnectContinue, " Retry "),
         ];
-        let hotspots =
-            button_row_hotspots(area, width, height, ERROR, button_line_index, &labels, 3);
+        let hotspots = button_row_hotspots(
+            area,
+            width,
+            height,
+            self.theme.error,
+            button_line_index,
+            &labels,
+            3,
+            &self.theme,
+        );
         self.modal_hotspots.borrow_mut().extend(hotspots);
         self.render_scroll_popup(
             frame,
@@ -2812,7 +3220,7 @@ impl App {
             width,
             height,
             &format!("Connect {} ", meta.name),
-            ERROR,
+            self.theme.error,
             lines,
             0,
             "enter / click Retry · esc back",

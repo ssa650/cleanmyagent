@@ -27,9 +27,11 @@ use ratatui::Terminal;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Stdout};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use theme::ThemePalette;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +141,11 @@ pub enum Modal {
         lines: Vec<ResultLine>,
         scroll: usize,
     },
+    Themes {
+        search: String,
+        index: usize,
+        original: String,
+    },
     Connect(ConnectState),
 }
 
@@ -231,14 +238,16 @@ pub enum CommandAction {
     Refresh,
     Quit,
     OpenInOpencode,
+    Themes,
     Sort(SortCommand),
     Sidebar(SidebarCommand),
 }
 
-const COMMANDS: [(&str, CommandAction); 9] = [
+const COMMANDS: [(&str, CommandAction); 10] = [
     ("connect", CommandAction::Connect),
     ("model", CommandAction::Connect),
     ("opencode", CommandAction::OpenInOpencode),
+    ("themes", CommandAction::Themes),
     ("help", CommandAction::Help),
     ("refresh", CommandAction::Refresh),
     ("sort", CommandAction::Sort(SortCommand::Cycle)),
@@ -439,7 +448,8 @@ pub fn command_ghost(value: &str) -> String {
         return String::new();
     };
     if rest.is_empty() {
-        return "  connect · model · opencode · sort · sidebar · help · refresh · quit".to_string();
+        return "  connect · model · opencode · themes · sort · sidebar · help · refresh · quit"
+            .to_string();
     }
     if let Some((token, after)) = rest.split_once(char::is_whitespace) {
         let Some((name, _action)) = unique_command_for_token(token) else {
@@ -572,6 +582,7 @@ pub enum ModalClick {
     ConfirmConfirm,
     ConsentCancel,
     ConsentConfirm,
+    ThemeRow(usize),
 }
 
 pub enum TuiEvent {
@@ -650,6 +661,9 @@ pub struct App {
     pub last_session_click: Option<(Instant, SessionKey)>,
     pub opencode_open: Option<SessionKey>,
     pub opencode_button_rect: Cell<Rect>,
+    pub theme: ThemePalette,
+    pub theme_name: String,
+    pub theme_persist_path: Option<PathBuf>,
 }
 
 impl App {
@@ -658,6 +672,8 @@ impl App {
         tx: UnboundedSender<TuiEvent>,
         service: Arc<CleanupService>,
     ) -> Self {
+        let theme_path = theme::theme_preference_path();
+        let (theme_name, theme) = theme::load_theme_from(&theme_path);
         Self {
             ctx,
             tx,
@@ -701,6 +717,9 @@ impl App {
             last_session_click: None,
             opencode_open: None,
             opencode_button_rect: Cell::new(empty_rect()),
+            theme,
+            theme_name,
+            theme_persist_path: Some(theme_path),
         }
     }
 
@@ -814,6 +833,145 @@ impl App {
         self.focus = FocusArea::Sidebar;
     }
 
+    fn apply_theme_preview(&mut self, name: &str) {
+        if let Some(palette) = ThemePalette::for_name(name) {
+            self.theme = palette;
+            self.theme_name = name.to_string();
+        }
+    }
+
+    fn apply_theme_selected(&mut self, name: &str, persist: bool) -> Result<(), String> {
+        let Some(_) = ThemePalette::for_name(name) else {
+            return Err(format!("unknown theme '{name}'"));
+        };
+        self.apply_theme_preview(name);
+        if persist {
+            if let Some(path) = &self.theme_persist_path {
+                theme::save_theme_to(path, &self.theme_name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn open_theme_picker(&mut self) {
+        let current = self.theme_name.clone();
+        let index = theme::filtered_themes("")
+            .iter()
+            .position(|name| *name == current)
+            .unwrap_or(0);
+        self.modal = Some(Modal::Themes {
+            search: String::new(),
+            index,
+            original: current,
+        });
+    }
+
+    fn handle_theme_key(&mut self, search: String, index: usize, original: String, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let filtered = theme::filtered_themes(&search);
+        match key.code {
+            KeyCode::Esc => {
+                self.apply_theme_preview(&original);
+                self.modal = None;
+            }
+            KeyCode::Up | KeyCode::Down => {
+                let up = key.code == KeyCode::Up;
+                if filtered.is_empty() {
+                    self.modal = Some(Modal::Themes {
+                        search,
+                        index: 0,
+                        original,
+                    });
+                    return;
+                }
+                let current = index.min(filtered.len() - 1) as isize;
+                let delta = if up { -1 } else { 1 };
+                let next = (current + delta).rem_euclid(filtered.len() as isize) as usize;
+                let preview = filtered[next].to_string();
+                self.modal = Some(Modal::Themes {
+                    search,
+                    index: next,
+                    original,
+                });
+                self.apply_theme_preview(&preview);
+            }
+            KeyCode::Enter => {
+                if let Some(name) = filtered.get(index.min(filtered.len().saturating_sub(1))) {
+                    let name = name.to_string();
+                    match self.apply_theme_selected(&name, true) {
+                        Ok(()) => {
+                            self.modal = None;
+                            self.toast(format!("Theme: {name}"), ToastTone::Success);
+                        }
+                        Err(error) => {
+                            self.toast(
+                                format!("Theme applied, but could not save preference: {error}"),
+                                ToastTone::Warning,
+                            );
+                            self.modal = Some(Modal::Themes {
+                                search,
+                                index,
+                                original,
+                            });
+                        }
+                    }
+                } else {
+                    self.modal = Some(Modal::Themes {
+                        search,
+                        index,
+                        original,
+                    });
+                }
+            }
+            KeyCode::Backspace => {
+                let mut next_search = search;
+                next_search.pop();
+                let next_filtered = theme::filtered_themes(&next_search);
+                let preview = next_filtered
+                    .first()
+                    .map(|name| name.to_string())
+                    .unwrap_or_else(|| original.clone());
+                self.modal = Some(Modal::Themes {
+                    search: next_search,
+                    index: 0,
+                    original,
+                });
+                self.apply_theme_preview(&preview);
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                if search.chars().count() >= 40 {
+                    self.modal = Some(Modal::Themes {
+                        search,
+                        index,
+                        original,
+                    });
+                    return;
+                }
+                let mut next_search = search;
+                next_search.push(ch);
+                let next_filtered = theme::filtered_themes(&next_search);
+                let preview = next_filtered
+                    .first()
+                    .map(|name| name.to_string())
+                    .unwrap_or_else(|| original.clone());
+                self.modal = Some(Modal::Themes {
+                    search: next_search,
+                    index: 0,
+                    original,
+                });
+                self.apply_theme_preview(&preview);
+            }
+            _ => {
+                self.modal = Some(Modal::Themes {
+                    search,
+                    index,
+                    original,
+                });
+            }
+        }
+    }
+
     fn start_open_in_opencode(&mut self) {
         if self.opencode_open.is_some() {
             self.toast(
@@ -911,6 +1069,7 @@ impl App {
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                let mut theme_preview: Option<String> = None;
                 match &mut modal {
                     Modal::Help { scroll } => {
                         *scroll = if up {
@@ -946,9 +1105,31 @@ impl App {
                             }
                         }
                     }
+                    Modal::Themes {
+                        search,
+                        index,
+                        original,
+                    } => {
+                        let filtered = theme::filtered_themes(search);
+                        if filtered.is_empty() {
+                            theme_preview = Some(original.clone());
+                        } else {
+                            let current = (*index).min(filtered.len() - 1) as isize;
+                            let next = if up {
+                                (current - 1).rem_euclid(filtered.len() as isize)
+                            } else {
+                                (current + 1) % filtered.len() as isize
+                            };
+                            *index = next as usize;
+                            theme_preview = Some(filtered[next as usize].to_string());
+                        }
+                    }
                     _ => {}
                 }
                 self.modal = Some(modal);
+                if let Some(name) = theme_preview {
+                    self.apply_theme_preview(&name);
+                }
             }
             _ => self.modal = Some(modal),
         }
@@ -1057,6 +1238,42 @@ impl App {
             (Modal::AiConsent { .. }, ModalClick::ConsentCancel) => {}
             (Modal::AiConsent { targets, .. }, ModalClick::ConsentConfirm) => {
                 self.confirm_ai_consent(targets);
+            }
+            (
+                Modal::Themes {
+                    search,
+                    index,
+                    original,
+                },
+                ModalClick::ThemeRow(row),
+            ) => {
+                let filtered = theme::filtered_themes(&search);
+                if let Some(name) = filtered.get(row).copied() {
+                    let name = name.to_string();
+                    match self.apply_theme_selected(&name, true) {
+                        Ok(()) => {
+                            self.modal = None;
+                            self.toast(format!("Theme: {name}"), ToastTone::Success);
+                        }
+                        Err(error) => {
+                            self.toast(
+                                format!("Theme applied, but could not save preference: {error}"),
+                                ToastTone::Warning,
+                            );
+                            self.modal = Some(Modal::Themes {
+                                search,
+                                index,
+                                original,
+                            });
+                        }
+                    }
+                } else {
+                    self.modal = Some(Modal::Themes {
+                        search,
+                        index,
+                        original,
+                    });
+                }
             }
             (modal, _) => self.modal = Some(modal),
         }
@@ -1739,6 +1956,44 @@ impl App {
     }
 
     fn handle_paste(&mut self, text: String) {
+        if matches!(self.modal, Some(Modal::Themes { .. })) {
+            let Some(Modal::Themes {
+                search,
+                index,
+                original,
+            }) = self.modal.take()
+            else {
+                return;
+            };
+            let pasted: String = text
+                .chars()
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect();
+            let pasted = pasted.trim();
+            if pasted.is_empty() {
+                self.modal = Some(Modal::Themes {
+                    search,
+                    index,
+                    original,
+                });
+                return;
+            }
+            let mut next_search = search;
+            let remaining = 40usize.saturating_sub(next_search.chars().count());
+            next_search.extend(pasted.chars().take(remaining));
+            let next_filtered = theme::filtered_themes(&next_search);
+            let preview = next_filtered
+                .first()
+                .map(|name| name.to_string())
+                .unwrap_or_else(|| original.clone());
+            self.modal = Some(Modal::Themes {
+                search: next_search,
+                index: 0,
+                original,
+            });
+            self.apply_theme_preview(&preview);
+            return;
+        }
         if let Some(modal) = &mut self.modal {
             if let Modal::Connect(state) = modal {
                 match &mut state.stage {
@@ -2029,6 +2284,7 @@ impl App {
                     CommandAction::Refresh => self.refresh_preview(),
                     CommandAction::Quit => self.should_quit = true,
                     CommandAction::OpenInOpencode => self.start_open_in_opencode(),
+                    CommandAction::Themes => self.open_theme_picker(),
                     CommandAction::Sort(command) => self.apply_sort_command(command),
                     CommandAction::Sidebar(command) => self.apply_sidebar_command(command),
                 }
@@ -2306,6 +2562,11 @@ impl App {
                     })
                 }
             },
+            Modal::Themes {
+                search,
+                index,
+                original,
+            } => self.handle_theme_key(search, index, original, key),
             Modal::Connect(state) => self.handle_connect_key(state, key),
         }
     }
@@ -3389,6 +3650,10 @@ mod tests {
             Some((CommandAction::OpenInOpencode, "opencode"))
         );
         assert_eq!(
+            resolve_command("/themes"),
+            Some((CommandAction::Themes, "themes"))
+        );
+        assert_eq!(
             resolve_command("/c"),
             Some((CommandAction::Connect, "connect"))
         );
@@ -3459,11 +3724,12 @@ mod tests {
         assert!(!command_like("/firebase"));
         assert_eq!(
             command_ghost("/"),
-            "  connect · model · opencode · sort · sidebar · help · refresh · quit"
+            "  connect · model · opencode · themes · sort · sidebar · help · refresh · quit"
         );
         assert_eq!(command_ghost("/con"), "nect");
         assert_eq!(command_ghost("/mod"), "el");
         assert_eq!(command_ghost("/op"), "encode");
+        assert_eq!(command_ghost("/the"), "mes");
         assert_eq!(command_ghost("/so"), "rt");
         assert_eq!(command_ghost("/si"), "debar");
         assert_eq!(command_ghost("/s"), "");
@@ -3536,6 +3802,7 @@ mod tests {
             opencode_bin: "opencode".into(),
             opencode_dir: "/tmp/cma-test-project".into(),
             opencode_server: None,
+            opencode_all_projects: false,
             claude_config_dir: "/tmp/cma-test-claude".into(),
             claude_helper: None,
             claude_bin: "claude".into(),
@@ -3546,6 +3813,9 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut app = App::new(ctx, tx, Arc::new(CleanupService::new(Vec::new())));
         app.ai_config = ai::AiConfig::default();
+        app.theme = ThemePalette::opencode();
+        app.theme_name = theme::DEFAULT_THEME_NAME.to_string();
+        app.theme_persist_path = None;
         app.term_width = width;
         app.term_height = 36;
         app.loading = false;
@@ -4201,5 +4471,131 @@ mod tests {
             .unwrap()
             .text
             .contains("Select a chat first"));
+    }
+
+    #[test]
+    fn themes_modal_searches_previews_applies_click_and_restores_on_escape() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = test_app(120);
+        app.theme_persist_path = Some(temp.path().join("theme.json"));
+
+        // `/themes` opens the searchable picker with all 35 themes.
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "themes".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(app.prompt_value, "/themes");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            matches!(
+                app.modal,
+                Some(Modal::Themes {
+                    ref search,
+                    index: 22,
+                    ..
+                }) if search.is_empty()
+            ),
+            "default selection should be opencode at index 22"
+        );
+
+        let backend = TestBackend::new(120, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let row_hotspots: Vec<Rect> = app
+            .modal_hotspots
+            .borrow()
+            .iter()
+            .filter(|(action, _)| matches!(action, ModalClick::ThemeRow(_)))
+            .map(|(_, rect)| *rect)
+            .collect();
+        assert!(!row_hotspots.is_empty(), "theme rows should be clickable");
+
+        // Typing searches and live-previews the first matching theme.
+        for ch in "cat".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(app.theme_name, "catppuccin");
+        assert_eq!(app.theme, ThemePalette::for_name("catppuccin").unwrap());
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.theme_name, "catppuccin-frappe");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.modal.is_none());
+        assert_eq!(app.theme_name, "catppuccin-frappe");
+        assert_eq!(
+            app.theme,
+            ThemePalette::for_name("catppuccin-frappe").unwrap()
+        );
+        let saved = std::fs::read_to_string(temp.path().join("theme.json")).unwrap();
+        assert!(saved.contains("catppuccin-frappe"));
+        assert!(app
+            .toast
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Theme: catppuccin-frappe"));
+
+        // Escape cancels a live preview and restores the applied theme.
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "themes".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        for ch in "dra".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(app.theme_name, "dracula");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.modal.is_none());
+        assert_eq!(app.theme_name, "catppuccin-frappe");
+        assert_eq!(
+            app.theme,
+            ThemePalette::for_name("catppuccin-frappe").unwrap()
+        );
+        let saved = std::fs::read_to_string(temp.path().join("theme.json")).unwrap();
+        assert!(saved.contains("catppuccin-frappe"));
+
+        // Mouse click on a theme row applies it; paste filters the list too.
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "themes".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.handle_paste("nord".to_string());
+        assert_eq!(app.theme_name, "nord");
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let (_, first_row) = app
+            .modal_hotspots
+            .borrow()
+            .iter()
+            .find(|(action, _)| matches!(action, ModalClick::ThemeRow(_)))
+            .cloned()
+            .expect("visible theme row hotspot");
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: first_row.x + 1,
+            row: first_row.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.modal.is_none());
+        assert_eq!(app.theme_name, "nord");
+        assert_eq!(app.theme, ThemePalette::for_name("nord").unwrap());
+        let saved = std::fs::read_to_string(temp.path().join("theme.json")).unwrap();
+        assert!(saved.contains("nord"));
+
+        // Search with no matches keeps the preview at the original applied theme.
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "themes".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        for ch in "zzzz".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(app.theme_name, "nord");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.modal.is_none());
     }
 }

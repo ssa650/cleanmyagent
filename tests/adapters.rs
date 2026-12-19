@@ -27,6 +27,7 @@ fn base_ctx(temp: &Path) -> AppContext {
         opencode_bin: "opencode".into(),
         opencode_dir: temp.join("project"),
         opencode_server: None,
+        opencode_all_projects: false,
         claude_config_dir: temp.join("claude-home"),
         claude_helper: None,
         claude_bin: "claude".into(),

@@ -506,6 +506,7 @@ mod tests {
             opencode_bin: "opencode".into(),
             opencode_dir: config_dir.clone(),
             opencode_server: None,
+            opencode_all_projects: false,
             claude_config_dir: config_dir,
             claude_helper: Some(helper),
             claude_bin: "claude".into(),

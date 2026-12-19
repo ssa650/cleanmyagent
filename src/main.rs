@@ -95,9 +95,11 @@ TUI (default preview mode, nothing is deleted until you confirm)
   Paste API key           Paste the raw key, then press Enter or click Continue
   /connect                Connect OpenRouter, OpenAI, Anthropic, OpenAI Codex or Claude Code
   /model                  Switch, remove or add model connections
+  /themes                 Search and apply a UI theme (35 built-in themes; saved for next launch)
   o or /opencode or the footer 'Open in OpenCode' button
                           Compact the active chat's context, create a fresh OpenCode session, and open
                           a new terminal running OpenCode on it in the chat's source project directory
+  /themes                 Search and apply a UI theme (35 built-in themes; saved for next launch)
   /refresh                Refresh the preview
   /help                   In-app help and adapter notes
   /quit                   Exit
